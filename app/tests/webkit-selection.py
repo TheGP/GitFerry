@@ -795,8 +795,18 @@ def main():
                 finally:
                     browser.close()
                 return
-            editor_range_navigation(browser)
-            editor_change_overview(browser)
+            if os.environ.get("GITFERRY_WEBKIT_NAVIGATION_ONLY"):
+                try:
+                    editor_range_navigation(browser)
+                finally:
+                    browser.close()
+                return
+            if os.environ.get("GITFERRY_WEBKIT_OVERVIEW_ONLY"):
+                try:
+                    editor_change_overview(browser)
+                finally:
+                    browser.close()
+                return
             editor_removed_code(browser)
             passive_diff_reading(browser)
             page = browser.new_page(viewport={"width": 1700, "height": 1000})

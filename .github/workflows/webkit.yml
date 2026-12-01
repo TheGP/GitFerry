@@ -51,6 +51,16 @@ jobs:
         env:
           GITFERRY_WEBKIT_REUSE_ONLY: '1'
         run: /tmp/gitferry-webkit-venv/bin/python -u app/tests/webkit-selection.py
+      - name: Test editor range navigation
+        timeout-minutes: 3
+        env:
+          GITFERRY_WEBKIT_NAVIGATION_ONLY: '1'
+        run: /tmp/gitferry-webkit-venv/bin/python -u app/tests/webkit-selection.py
+      - name: Test editor change overview
+        timeout-minutes: 3
+        env:
+          GITFERRY_WEBKIT_OVERVIEW_ONLY: '1'
+        run: /tmp/gitferry-webkit-venv/bin/python -u app/tests/webkit-selection.py
       - name: Test selection painting and Find focus
         timeout-minutes: 3
         run: /tmp/gitferry-webkit-venv/bin/python -u app/tests/webkit-selection.py
