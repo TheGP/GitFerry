@@ -782,6 +782,12 @@ def main():
             raise RuntimeError("Selection test server did not start")
         with sync_playwright() as playwright:
             browser = playwright.webkit.launch()
+            if os.environ.get("GITFERRY_WEBKIT_REUSE_ONLY"):
+                try:
+                    editor_repeated_navigation(browser)
+                finally:
+                    browser.close()
+                return
             if os.environ.get("GITFERRY_WEBKIT_HIGHLIGHTS_ONLY"):
                 try:
                     editor_selection_alignment(browser)
@@ -792,7 +798,6 @@ def main():
             editor_range_navigation(browser)
             editor_change_overview(browser)
             editor_removed_code(browser)
-            editor_repeated_navigation(browser)
             passive_diff_reading(browser)
             page = browser.new_page(viewport={"width": 1700, "height": 1000})
             errors = []
