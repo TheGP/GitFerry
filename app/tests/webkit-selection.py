@@ -449,6 +449,74 @@ def editor_change_highlights(browser):
         page.close()
 
 
+def editor_repeated_navigation(browser):
+    page = browser.new_page(viewport={"width": 1100, "height": 650})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        for editable in (False, True):
+            page.goto(f"http://127.0.0.1:1421/tests/editor-navigation.html?{'editable' if editable else ''}")
+            editor = page.locator(".editor-input")
+            editor.wait_for()
+            original = editor.input_value()
+            page.evaluate("window.navigationInput = document.querySelector('.editor-input')")
+            reads = page.evaluate("window.navigationReads")
+            for dirty in ((False, True) if editable else (False,)):
+                content = original + "\n// unsaved draft" if dirty else original
+                if dirty:
+                    editor.fill(content)
+                for line in (246, 176, 246):
+                    page.evaluate("line => window.navigationReveal({line, focus:false})", line)
+                    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+                    page.wait_for_function("line => document.querySelector('.editor-status > span').textContent === `Ln ${line}`", arg=line)
+                    assert page.evaluate("window.navigationReads") == reads, "Navigation must not reload the file or baseline"
+                    assert editor.evaluate("e => e === window.navigationInput")
+                    assert editor.input_value() == content
+                    assert page.locator(f".editor-row:nth-child({line})").evaluate("e => {const r=e.getBoundingClientRect(),s=e.closest('.editor-scroll').getBoundingClientRect();return r.top>=s.top && r.bottom<=s.bottom;}")
+                assert page.locator(".editor-tab-close.dirty").count() == int(dirty)
+            if editable:
+                editor.fill(original)
+                page.wait_for_function("!document.querySelector('.editor-tab-close.dirty')")
+                page.evaluate("window.navigationRefresh()")
+                page.wait_for_function("window.navigationReads.files === 2 && window.navigationReads.baselines === 2")
+                assert editor.input_value() == original, "Real revision changes must still refresh clean buffers"
+            # Rapid clicks while another file is loading share the outstanding read.
+            before = page.evaluate("window.navigationReads.files")
+            page.evaluate("""() => {
+              window.navigationReadGate = new Promise(resolve => window.finishNavigationRead = resolve);
+              window.navigationReveal({path:'other.ts',line:176});
+            }""")
+            page.wait_for_function("n => window.navigationReads.files === n + 1", arg=before)
+            page.evaluate("""() => {
+              window.navigationReveal({line:246});
+              window.navigationReveal({line:176});
+              window.navigationReveal({line:246});
+            }""")
+            assert page.evaluate("window.navigationReads.files") == before + 1
+            page.evaluate("window.finishNavigationRead(); window.navigationReadGate = null")
+            page.wait_for_function("document.querySelector('.editor-status > span').textContent === 'Ln 246'")
+            # A failed load can still be retried by clicking that same file again.
+            page.evaluate("window.navigationReadError = 'Read failed'; window.navigationReveal({path:'retry.ts'})")
+            page.locator(".editor-error").wait_for()
+            before = page.evaluate("window.navigationReads.files")
+            page.evaluate("window.navigationReadError = null; window.navigationReveal({line:176})")
+            editor.wait_for()
+            assert page.evaluate("window.navigationReads.files") == before + 1
+            # Explicitly supplied snapshots must still replace older contents.
+            page.evaluate("window.navigationReveal({commit:'snapshot',content:'snapshot one',line:1,readOnly:true})")
+            page.wait_for_function("document.querySelector('.editor-input').value === 'snapshot one'")
+            page.evaluate("window.navigationReveal({content:'snapshot two',line:1})")
+            page.wait_for_function("document.querySelector('.editor-input').value === 'snapshot two'")
+            assert page.evaluate("window.navigationEffects") == {"saves": 0, "external": 0}
+        assert not errors, errors
+        print("WebKit: repeated navigation reuses clean/dirty buffers and in-flight reads; revision refresh, retry and explicit snapshots still work")
+    except BaseException:
+        page.screenshot(path="/tmp/gitferry-webkit-editor-reuse-failure.png")
+        raise
+    finally:
+        page.close()
+
+
 def editor_removed_code(browser):
     page = browser.new_page(viewport={"width": 1100, "height": 650})
     errors = []
@@ -724,6 +792,7 @@ def main():
             editor_range_navigation(browser)
             editor_change_overview(browser)
             editor_removed_code(browser)
+            editor_repeated_navigation(browser)
             passive_diff_reading(browser)
             page = browser.new_page(viewport={"width": 1700, "height": 1000})
             errors = []

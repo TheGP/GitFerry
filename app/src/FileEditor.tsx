@@ -55,7 +55,7 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   let scroller!: HTMLDivElement;
   let rowsElement!: HTMLDivElement;
   let input!: HTMLTextAreaElement;
-  const targetIdentity = () => `${repositoryKey(props.target.repo)}\u0000${props.target.path}\u0000${props.target.commit ?? ""}`;
+  const targetIdentity = createMemo(() => `${repositoryKey(props.target.repo)}\u0000${props.target.path}\u0000${props.target.commit ?? ""}`);
   let loadedIdentity = "";
   const [doc, setDoc] = createSignal<EditorDoc | null>(null);
   const [baseline, setBaseline] = createSignal<string | null>(null);
@@ -256,14 +256,17 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
       updateCaret();
     });
   }
-  createEffect(on(() => `${props.target.repo}\u0000${props.target.path}\u0000${props.target.commit ?? ""}\u0000${props.target.content === undefined ? "" : props.target.nonce}`, () => {
+  // Navigation replaces the target object. Memoized load keys keep those updates
+  // from reloading the same document or baseline when only the requested line changed.
+  createEffect(on(createMemo(() => `${targetIdentity()}\u0000${props.target.content === undefined ? "" : props.target.nonce}`), () => {
     const identity = targetIdentity();
     if (props.target.preserveBuffer && loadedIdentity === identity && doc()) return;
     loadedIdentity = identity;
     clearTimeout(navigationTimer); setNavigationLine(null);
     setDoc(null); setMarks(null); setRemovedStart(null); void load(false);
   }));
-  createEffect(on(() => [props.target.repo, props.target.path, props.target.commit, props.baselineRevision] as const, ([repo, path, commit]) => {
+  createEffect(on(createMemo(() => `${targetIdentity()}\u0000${props.baselineRevision ?? ""}`), () => {
+    const { repo, path, commit } = props.target;
     let cancelled = false;
     setBaseline(null); setOverviewError("");
     if (path && props.loadBaseline) void props.loadBaseline(repo, path, commit).then(value => {
@@ -293,9 +296,12 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
     clearTimeout(navigationTimer); setNavigationLine(line);
     navigationTimer = setTimeout(() => setNavigationLine(null), 1500);
   }
-  createEffect(on(() => props.target.nonce, () => { if (doc()) reveal(); }, { defer: true }));
+  createEffect(on(createMemo(() => props.target.nonce), () => {
+    if (doc()) reveal();
+    else if (!loading()) void load(false); // Retry a failed open; share an in-flight read.
+  }, { defer: true }));
   // The file changed on disk (a discard, a checkout, another editor): pick it up unless there are unsaved edits.
-  createEffect(on(() => props.revision, () => { if (doc() && !readOnly() && !dirty() && !saving()) void load(true); }, { defer: true }));
+  createEffect(on(createMemo(() => props.revision), () => { if (doc() && !readOnly() && !dirty() && !saving()) void load(true); }, { defer: true }));
 
   function updateCaret() {
     const text = doc()?.text ?? "";

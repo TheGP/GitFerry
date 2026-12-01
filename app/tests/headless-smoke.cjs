@@ -28,6 +28,7 @@ let actionGate = null;
 let saveGate = null;
 let searchGate = null;
 let diffRequests = 0;
+let fileReadRequests = 0;
 let diffGate = null;
 
 function git(cwd, ...args) {
@@ -1726,6 +1727,7 @@ async function bridge(command, args) {
   }
   if (command === "repo_cancel" && actionGate?.cancel) return "Cancellation requested";
   if (command === "plugin:window|is_maximized") return true;
+  if (command === "repo_read_file") fileReadRequests++;
   if (command === "repo_diff") {
     // Match Tauri's required argument instead of silently supplying a default.
     assert.equal(typeof args.ignoreWhitespace, "boolean", "repo_diff requires ignoreWhitespace");
@@ -1937,6 +1939,14 @@ async function exerciseSideEditor(page, repository) {
   assert.equal((await page.$eval('.editor-removed-code', code => code.textContent)).trim(), "two", "Removed source appears on opening a changed file");
   assert.equal(await page.$('.editor-row:first-child.added'), null, "Unchanged context stays uncolored");
   assert.equal(await page.$$(".editor-overview-marker").then(markers => markers.length), 1, "Working editor compares with HEAD using the real agent snapshot");
+  const repeatedReads = fileReadRequests;
+  await page.$eval(".editor-input", input => { window.__reusedEditorInput = input; });
+  for (const line of [3, 2, 3]) {
+    await click(page, `.summary-diff-card[data-path="base.txt"] .diff-line[data-new-line="${line}"] .line-text`, { count: 2 });
+    await page.waitForFunction(line => document.querySelector(".editor-status > span")?.textContent === `Ln ${line}`, {}, line);
+    assert.equal(fileReadRequests, repeatedReads, "Repeated diff navigation must not reread the open file");
+    assert.ok(await page.$eval(".editor-input", input => input === window.__reusedEditorInput), "Navigation retains the existing editor DOM");
+  }
   const loadingRepo = makeRepo("editor-loading");
   const missingRepo = path.join(sandbox, "editor-missing");
   let releaseSnapshot;
@@ -1951,6 +1961,13 @@ async function exerciseSideEditor(page, repository) {
   await page.locator(".editor-input").fill(original + "unsaved draft\n");
   await page.waitForSelector('.editor-overview-marker.added[aria-label="Added line 4"]');
   assert.equal(await page.$$('.editor-row.added').then(rows => rows.length), 2, "All changed lines, including an unsaved line outside the opened hunk, are colored");
+  const draftReads = fileReadRequests;
+  await click(page, baseLine, { count: 2 });
+  await page.waitForFunction(() => document.querySelector(".editor-status > span")?.textContent === "Ln 2");
+  assert.equal(await page.$eval(".editor-input", input => input.value), original + "unsaved draft\n", "Repeated opening must preserve unsaved changes");
+  assert.ok(await page.$(".editor-tab-close.dirty"));
+  assert.equal(fileReadRequests, draftReads, "Navigating an unsaved editor must not read or replace its buffer");
+
   await click(page, "button[title='Settings']");
   const oldEditor = await page.$eval('select[aria-label="External editor"]', input => input.value);
   const oldExecutable = await page.$eval('input[aria-label="Editor command override"]', input => input.value);

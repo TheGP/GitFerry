@@ -4,7 +4,7 @@
 <body>
 <div class="app-shell"><div class="workspace" id="editor-fixture"></div></div>
 <script type="module">
-  import { createComponent } from "solid-js";
+  import { createComponent, createSignal } from "solid-js";
   import { render } from "solid-js/web";
   import { FileEditor } from "../src/FileEditor.tsx";
   import "../src/App.css";
@@ -68,11 +68,24 @@
   const size = Number(options.get("size")) || 13;
   document.documentElement.style.setProperty("--code-size", `${size}px`);
   document.documentElement.style.setProperty("--code-line-height", `${Math.ceil(size * 1.5)}px`);
+  const [revision, setRevision] = createSignal("initial");
+  const [target, setTarget] = createSignal({ repo: "/navigation-fixture", path: "example.ts", line: options.has("alignment") ? 1 : 176, marks: null, nonce: 1, readOnly: !options.has("editable"), annotation: options.has("alignment") ? undefined : { ...ranges[0], ranges } });
+  window.navigationReads = { files: 0, baselines: 0 };
+  window.navigationReveal = update => setTarget(current => ({ ...current, ...update, nonce: current.nonce + 1 }));
+  window.navigationRefresh = () => setRevision("changed");
   render(() => createComponent(FileEditor, {
-    target: { repo: "/navigation-fixture", path: "example.ts", line: options.has("alignment") ? 1 : 176, marks: null, nonce: 1, readOnly: !options.has("editable"), annotation: options.has("alignment") ? undefined : { ...ranges[0], ranges } },
+    get target() { return target(); },
+    get revision() { return revision(); },
+    get baselineRevision() { return revision(); },
     active: true, conflicted: false, width, externalEditorLabel: "VS Code",
-    load: async () => content,
+    load: async () => {
+      window.navigationReads.files++;
+      if (window.navigationReadGate) await window.navigationReadGate;
+      if (window.navigationReadError) throw new Error(window.navigationReadError);
+      return content;
+    },
     loadBaseline: async () => {
+      window.navigationReads.baselines++;
       if (options.get("overview") === "fail") throw new Error("Baseline connection unavailable");
       return options.get("overview") === "untracked" ? "" : baseline;
     },
