@@ -103,7 +103,7 @@ function savedSideEditor(): EditorTarget | null {
   if (demoMode) return null;
   try {
     const saved = JSON.parse(localStorage.getItem(sideEditorKey) ?? "null");
-    if (!saved || typeof saved.repo !== "string" || typeof saved.path !== "string") return null;
+    if (!saved || typeof saved.repo !== "string" || typeof saved.path !== "string" || !saved.path) return null;
     return { repo: saved.repo, path: saved.path, commit: typeof saved.commit === "string" ? saved.commit : undefined, line: Number(saved.line) || 0, column: Number.isSafeInteger(saved.column) && saved.column > 0 ? saved.column : undefined, marks: null, nonce: 0, readOnly: saved.readOnly === true, revisionLabel: typeof saved.revisionLabel === "string" ? saved.revisionLabel : undefined };
   } catch { return null; }
 }
@@ -1056,6 +1056,7 @@ function App() {
   createEffect(() => { activePath(); requestAnimationFrame(revealActiveTab); });
   createEffect(() => { tabOverflow(); requestAnimationFrame(updateTabScroll); });
   const repoReady = createMemo(() => Boolean(repo() && !repo()?.loading && !repo()?.loadError));
+  const sideEditorVisible = createMemo(() => repoReady() && sideEditor()?.repo === activePath());
   const busyStatus = () => actionBusy();
   const actionMessage = () => {
     const action = runningAction();
@@ -2970,7 +2971,7 @@ function App() {
       const maximum = which === "locations"
         ? Math.min(320, window.innerWidth - commitsWidth() - 360)
         : Math.min(600, window.innerWidth - (locationsOpen() ? locationsWidth() : 0) - 360);
-      const minimum = which === "locations" ? 150 : sideEditor() && keepWindowWidth() ? 160 : 280;
+      const minimum = which === "locations" ? 150 : sideEditorVisible() && keepWindowWidth() ? 160 : 280;
       const width = Math.max(minimum, Math.min(maximum, startWidth + next.clientX - startPosition));
       if (which === "locations") setLocationsWidth(width); else setCommitsWidth(width);
     };
@@ -3202,7 +3203,7 @@ function App() {
       <Show when={menu().ref.kind === "remote" && !menu().ref.name.endsWith("/HEAD")}><button class="danger" disabled={actionBusy()} onClick={() => { const target = remoteBranch(menu().ref); setRefMenu(null); if (target) void runAction({ kind: "delete_remote_branch", value: target }, `Delete branch ${target.branch} from ${target.remote}?`); }}>Delete remote branch</button></Show>
       <Show when={menu().ref.kind === "tag"}><button disabled={actionBusy()} onClick={() => pushRef(menu().ref)}>Push tag to remote…</button><button disabled={actionBusy()} onClick={() => { const name = menu().ref.name; setRefMenu(null); void runAction({ kind: "delete_tag", value: { name } }, `Delete local tag ${name}?`); }}>Delete local tag</button><button class="danger" disabled={actionBusy()} onClick={() => deleteRemoteTag(menu().ref.name)}>Delete remote tag…</button></Show>
     </div>}</Show>
-    <main class={`workspace ${repoReady() && bottomLayout() ? "alt" : ""} ${locationsOpen() ? "" : "no-locations"} ${sideEditor() ? `with-editor ${keepWindowWidth() ? "fit-editor" : ""}` : ""} ${repoReady() && expandedPane() ? `pane-expanded expanded-${expandedPane()}` : ""}`} ref={workspaceElement} style={{ "--history-height": `${commitsHeight()}px`, "--locations-width": `${locationsWidth()}px`, "--commits-width": `${commitsWidth()}px`, "--editor-width": `${sideEditorWidth()}px`, width: workspaceLock() === null ? undefined : `${workspaceLock()}px` }}>
+    <main class={`workspace ${repoReady() && bottomLayout() ? "alt" : ""} ${locationsOpen() ? "" : "no-locations"} ${sideEditorVisible() ? `with-editor ${keepWindowWidth() ? "fit-editor" : ""}` : ""} ${repoReady() && expandedPane() ? `pane-expanded expanded-${expandedPane()}` : ""}`} ref={workspaceElement} style={{ "--history-height": `${commitsHeight()}px`, "--locations-width": `${locationsWidth()}px`, "--commits-width": `${commitsWidth()}px`, "--editor-width": `${sideEditorWidth()}px`, width: workspaceLock() === null ? undefined : `${workspaceLock()}px` }}>
     <Show when={repo()} fallback={<main class="welcome">
       <div class="welcome-symbol">◇</div><div class="eyebrow">YOUR REPOSITORIES, ALL IN ONE PLACE</div>
       <h1>Git, wherever it lives.</h1><p>Open a local repository to browse its history, changes, and diffs.</p>
@@ -3294,7 +3295,7 @@ ${details()!.body.trimEnd()}` : ""}</pre><Show when={details()!.canEditMessage &
         </section>
       </Show>
     </Show>
-        <Show when={sideEditor()}>{target => <FileEditor target={target()} externalEditorLabel={editorOptions.find(option => option.id === editor())?.label ?? "editor"} onOpenExternal={openEditorFile} active={repoReady() && target().repo === activePath()} conflicted={target().repo === activePath() && !target().commit && conflicts().some(item => item.path === target().path)} onMarkResolved={remaining => void runAction({ kind: "stage_file", value: { path: target().path } }, remaining ? `${target().path} still has ${remaining} conflict${remaining === 1 ? "" : "s"}. Mark it resolved anyway?` : undefined)} revision={sideEditorRepository()} width={sideEditorWidth()} expanded={expandedPane() === "editor"} onToggleExpand={() => toggleExpandedPane("editor")} baselineRevision={sideEditorBaselineRevision()} loadBaseline={readEditorBaseline} load={readSideEditorFile} save={saveSideEditorFile} onDirty={setSideEditorDirty} onClose={closeSideEditor} onClearAnnotation={() => { fileAnnotations.delete(annotationKey(target().repo, target().path, target().commit)); setSideEditor(current => current && { ...current, annotation: undefined, annotationContent: undefined }); }} onResize={event => startResize("editor", event)} />}</Show>
+        <Show when={sideEditor()}>{target => <FileEditor target={target()} externalEditorLabel={editorOptions.find(option => option.id === editor())?.label ?? "editor"} onOpenExternal={openEditorFile} active={sideEditorVisible()} conflicted={target().repo === activePath() && !target().commit && conflicts().some(item => item.path === target().path)} onMarkResolved={remaining => void runAction({ kind: "stage_file", value: { path: target().path } }, remaining ? `${target().path} still has ${remaining} conflict${remaining === 1 ? "" : "s"}. Mark it resolved anyway?` : undefined)} revision={sideEditorRepository()} width={sideEditorWidth()} expanded={expandedPane() === "editor"} onToggleExpand={() => toggleExpandedPane("editor")} baselineRevision={sideEditorBaselineRevision()} loadBaseline={readEditorBaseline} load={readSideEditorFile} save={saveSideEditorFile} onDirty={setSideEditorDirty} onClose={closeSideEditor} onClearAnnotation={() => { fileAnnotations.delete(annotationKey(target().repo, target().path, target().commit)); setSideEditor(current => current && { ...current, annotation: undefined, annotationContent: undefined }); }} onResize={event => startResize("editor", event)} />}</Show>
     </main>
     <footer class="statusbar"><span><span class="connection-dot" /> {repo()?.path ?? "Ready"}</span><span class="statusbar-right"><Show when={notice() && !actionBusy()} fallback={<>{actionBusy() ? actionMessage() : repo()?.loading ? `Opening ${repo()?.name}…` : searchBusy() ? "Searching commits…" : busy() ? loadingStatus() : repo()?.loadError ? "Repository unavailable" : "Ready"}</>}><span class="notice-bar" title={notice()}>{notice().split("\n").find(line => line.trim()) ?? notice()}</span></Show> <i /> GITFERRY {version}</span></footer>
     <Show when={actionDialog()}>{current => <div class="modal-backdrop" onClick={() => setActionDialog(null)}><div class="action-dialog" role="dialog" aria-modal="true" aria-label={current().title} onClick={event => event.stopPropagation()}>

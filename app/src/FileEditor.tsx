@@ -11,7 +11,7 @@ import { PaneExpandButton } from "./PaneExpandButton";
 /** A hunk's changes in the new file, as 1-based lines: added lines, and lines that removed lines sat directly above. */
 export type HunkMarks = { added: number[]; removed: number[] };
 /** What to open: a file, the line to put the caret on and optionally the hunk to highlight. Without `commit` it is the
- * editable working-tree file; with it, the file as of that diff target (a commit or a comparison), read-only. An empty path is an empty editor. */
+ * editable working-tree file; with it, the file as of that diff target (a commit or a comparison), read-only. */
 export type EditorTarget = { repo: string; path: string; commit?: string; line: number; column?: number; flash?: boolean; preserveBuffer?: boolean; marks: HunkMarks | null; nonce: number; focus?: boolean; readOnly?: boolean; revisionLabel?: string; content?: string; annotationContent?: string; annotation?: { startLine: number; endLine: number; comment?: string | null; ranges?: FileRange[] } };
 type EditorDoc = { source: string; original: string; text: string; newline: "\n" | "\r\n" | "\r" };
 
@@ -115,7 +115,7 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   const readOnly = () => Boolean(props.target.commit) || props.target.readOnly === true;
   const revisionLabel = () => props.target.revisionLabel ?? props.target.commit?.split("..").map(part => part.slice(0, 8)).join("..") ?? "Working tree";
   // The editor stays open across repository tabs; a tab other than the file's own shows it empty (the file stays loaded).
-  const shown = () => props.active && Boolean(props.target.path);
+  const shown = createMemo(() => props.active && Boolean(props.target.path));
   let alignmentFrame = 0, alignmentGutter: HTMLElement | undefined;
   const alignmentObserver = new ResizeObserver(queueAlignment);
   function queueAlignment() {
@@ -211,7 +211,7 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
     const firstLine = target ? Math.min(...target.added, ...target.removed) : Infinity;
     const nonce = props.target.nonce, documentId = loadId, interaction = caretInteraction;
     requestAnimationFrame(() => {
-      if (props.target.nonce !== nonce || loadId !== documentId || caretInteraction !== interaction) return;
+      if (!shown() || props.target.nonce !== nonce || loadId !== documentId || caretInteraction !== interaction) return;
       const row = rowsElement.children[line - 1] as HTMLElement | undefined;
       const first = Number.isFinite(firstLine) ? rowsElement.children[firstLine - 1] as HTMLElement | undefined : undefined;
       if (row) {
@@ -299,6 +299,9 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   createEffect(on(createMemo(() => props.target.nonce), () => {
     if (doc()) reveal();
     else if (!loading()) void load(false); // Retry a failed open; share an in-flight read.
+  }, { defer: true }));
+  createEffect(on(shown, active => {
+    if (active && revealedNonce !== props.target.nonce) reveal(undefined, false);
   }, { defer: true }));
   // Repository snapshots or revision tokens pick up disk changes while preserving unsaved edits.
   createEffect(on(createMemo(() => props.revision), () => { if (doc() && !readOnly() && !dirty() && !saving()) void load(true); }, { defer: true }));
@@ -409,15 +412,14 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   const annotationCurrent = createMemo(() => props.target.annotationContent === undefined || !doc() || props.target.annotationContent === doc()?.text);
   const isHighlighted = (index: number) => annotationCurrent() && annotationRanges().some(range => index + 1 >= range.startLine && index + 1 <= (range.endLine ?? range.startLine));
   return <>
-    <div class="splitter editor-splitter" onPointerDown={event => props.onResize(event)} />
-    <aside class="editor-pane" style={{ width: `${props.width}px` }} aria-label={shown() ? `Editor for ${props.target.path}` : "Editor"}>
-      <div class="editor-tabs"><div class={`editor-tab ${shown() ? "" : "empty"}`} title={shown() ? props.target.path : undefined}><span class="editor-tab-name">{shown() ? fileName() : "No file"}</span><Show when={dirty()} fallback={<button class="editor-tab-close" title="Close editor (Esc)" aria-label="Close editor" onClick={props.onClose}>×</button>}><button class="editor-tab-close dirty" title="Unsaved changes. Close editor" aria-label="Close editor" onClick={props.onClose}><span class="dirty-dot" /></button></Show></div>
-        <div class="editor-tabs-actions"><Show when={shown() && props.onToggleExpand}>{toggle => <PaneExpandButton pane="editor" expanded={Boolean(props.expanded)} onToggle={toggle()} />}</Show><Show when={shown() && !readOnly() && conflicts().length}><button class="editor-conflict-count" title="Go to the next conflict" onClick={nextConflict}>{conflicts().length} conflict{conflicts().length === 1 ? "" : "s"}</button></Show><Show when={shown() && props.conflicted && !readOnly()}><button class="editor-mark-resolved" disabled={saving()} title="Save and stage the file as resolved" onClick={() => void markResolved()}>Mark resolved</button></Show><Show when={shown()}><button class="editor-open-external" disabled={!doc() || saving() || openingExternal()} aria-label={`Open ${fileName()} in ${props.externalEditorLabel}`} title={`Open working-tree file in ${props.externalEditorLabel} at line ${caretLine() + 1}${dirty() ? ". Unsaved edits stay in GitFerry." : ""}`} onClick={() => void openExternal()}>{openingExternal() ? "Opening…" : "Open in editor"}</button><Show when={readOnly()} fallback={<button class="editor-save" disabled={!dirty() || saving()} title="Save (Ctrl+S)" onClick={() => void save()}>{saving() ? "Saving…" : "Save"}</button>}><span class="editor-commit" title={`As of ${props.target.commit ?? "working tree"}`}>{revisionLabel()} · read-only</span></Show></Show></div></div>
-      <Show when={!shown()}><div class="editor-empty">Double-click code in a diff to open its file here.<Show when={dirty() && props.target.path}><span class="editor-empty-dirty">Unsaved edits to {fileName()} in another repository tab.</span></Show></div></Show>
-      <div class="editor-breadcrumbs" style={{ display: shown() ? undefined : "none" }} title={props.target.path}><Index each={crumbs()}>{(part, index) => <><Show when={index}><span class="editor-crumb-separator">›</span></Show><span class={index === crumbs().length - 1 ? "editor-crumb-file" : ""}>{part()}</span></>}</Index></div>
-      <Show when={shown() && props.target.annotation}>{annotation => <section class="editor-annotation" aria-label="AI explanation" data-current={annotationCurrent()} title={annotationCurrent() ? undefined : "File changed since these comments; highlights and navigation are disabled."}><div class="editor-annotation-heading"><span>AI · {!annotationCurrent() ? "Outdated" : annotationRanges().length > 1 ? `${annotationRanges().length} ranges` : `Lines ${annotation().startLine}${annotation().endLine !== annotation().startLine ? `–${annotation().endLine}` : ""}`}</span><button title="Clear AI highlights" onClick={props.onClearAnnotation}>×</button></div><Show when={annotation().comment}><p>{annotation().comment}</p></Show><Show when={annotation().ranges}><For each={annotation().ranges}>{range => <div class="editor-annotation-range"><button title="Go to highlighted lines" disabled={!annotationCurrent()} onClick={() => reveal(range.startLine, false)}>Lines {range.startLine}{(range.endLine ?? range.startLine) !== range.startLine ? `–${range.endLine}` : ""}</button><Show when={range.comment}><p>{range.comment}</p></Show></div>}</For></Show></section>}</Show>
-      <Show when={shown() && error()}>{message => <div class="editor-error" title={message()}>{describeError(message()).summary}<Show when={describeError(message()).help}>{help => <p>{help()}</p>}</Show></div>}</Show>
-      <div class="editor-viewport" style={{ display: shown() ? undefined : "none" }}>
+    <div class="splitter editor-splitter" style={{ display: shown() ? undefined : "none" }} onPointerDown={event => props.onResize(event)} />
+    <aside class="editor-pane" style={{ width: `${props.width}px`, display: shown() ? undefined : "none" }} aria-label={`Editor for ${props.target.path}`}>
+      <div class="editor-tabs"><div class="editor-tab" title={props.target.path}><span class="editor-tab-name">{fileName()}</span><Show when={dirty()} fallback={<button class="editor-tab-close" title="Close editor (Esc)" aria-label="Close editor" onClick={props.onClose}>×</button>}><button class="editor-tab-close dirty" title="Unsaved changes. Close editor" aria-label="Close editor" onClick={props.onClose}><span class="dirty-dot" /></button></Show></div>
+        <div class="editor-tabs-actions"><Show when={props.onToggleExpand}>{toggle => <PaneExpandButton pane="editor" expanded={Boolean(props.expanded)} onToggle={toggle()} />}</Show><Show when={!readOnly() && conflicts().length}><button class="editor-conflict-count" title="Go to the next conflict" onClick={nextConflict}>{conflicts().length} conflict{conflicts().length === 1 ? "" : "s"}</button></Show><Show when={props.conflicted && !readOnly()}><button class="editor-mark-resolved" disabled={saving()} title="Save and stage the file as resolved" onClick={() => void markResolved()}>Mark resolved</button></Show><button class="editor-open-external" disabled={!doc() || saving() || openingExternal()} aria-label={`Open ${fileName()} in ${props.externalEditorLabel}`} title={`Open working-tree file in ${props.externalEditorLabel} at line ${caretLine() + 1}${dirty() ? ". Unsaved edits stay in GitFerry." : ""}`} onClick={() => void openExternal()}>{openingExternal() ? "Opening…" : "Open in editor"}</button><Show when={readOnly()} fallback={<button class="editor-save" disabled={!dirty() || saving()} title="Save (Ctrl+S)" onClick={() => void save()}>{saving() ? "Saving…" : "Save"}</button>}><span class="editor-commit" title={`As of ${props.target.commit ?? "working tree"}`}>{revisionLabel()} · read-only</span></Show></div></div>
+      <div class="editor-breadcrumbs" title={props.target.path}><Index each={crumbs()}>{(part, index) => <><Show when={index}><span class="editor-crumb-separator">›</span></Show><span class={index === crumbs().length - 1 ? "editor-crumb-file" : ""}>{part()}</span></>}</Index></div>
+      <Show when={props.target.annotation}>{annotation => <section class="editor-annotation" aria-label="AI explanation" data-current={annotationCurrent()} title={annotationCurrent() ? undefined : "File changed since these comments; highlights and navigation are disabled."}><div class="editor-annotation-heading"><span>AI · {!annotationCurrent() ? "Outdated" : annotationRanges().length > 1 ? `${annotationRanges().length} ranges` : `Lines ${annotation().startLine}${annotation().endLine !== annotation().startLine ? `–${annotation().endLine}` : ""}`}</span><button title="Clear AI highlights" onClick={props.onClearAnnotation}>×</button></div><Show when={annotation().comment}><p>{annotation().comment}</p></Show><Show when={annotation().ranges}><For each={annotation().ranges}>{range => <div class="editor-annotation-range"><button title="Go to highlighted lines" disabled={!annotationCurrent()} onClick={() => reveal(range.startLine, false)}>Lines {range.startLine}{(range.endLine ?? range.startLine) !== range.startLine ? `–${range.endLine}` : ""}</button><Show when={range.comment}><p>{range.comment}</p></Show></div>}</For></Show></section>}</Show>
+      <Show when={error()}>{message => <div class="editor-error" title={message()}>{describeError(message()).summary}<Show when={describeError(message()).help}>{help => <p>{help()}</p>}</Show></div>}</Show>
+      <div class="editor-viewport">
       <div class="editor-scroll" ref={scroller}>
         <Show when={doc()} fallback={<div class="empty-note">{loading() ? "Loading file…" : error() ? "" : "No file loaded"}</div>}>
           <div class="editor-body" style={{ "--editor-gutter": gutter() }}>
@@ -438,11 +440,11 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
       </div>
       <Show when={doc()}><EditorOverview changes={changes()} scroller={scroller} rows={rowsElement} error={overviewError()} onNavigate={showChange} /></Show>
       </div>
-      <Show when={shown() && removedChange()}>{change => <section class="editor-removed" aria-label="Removed code" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setRemovedStart(null); } }}>
+      <Show when={removedChange()}>{change => <section class="editor-removed" aria-label="Removed code" onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setRemovedStart(null); } }}>
         <div class="editor-removed-heading"><span>Removed {change().removed!.lines.length === 1 ? "line" : "lines"} {change().removed!.startLine}{change().removed!.lines.length > 1 ? `–${change().removed!.startLine + change().removed!.lines.length - 1}` : ""} · base revision</span><Show when={removals().length > 1}><button aria-label="Previous removed block" onMouseDown={event => event.preventDefault()} onClick={() => stepRemoval(-1)}>↑</button><button aria-label="Next removed block" onMouseDown={event => event.preventDefault()} onClick={() => stepRemoval(1)}>↓</button></Show><button aria-label="Close removed code" onMouseDown={event => event.preventDefault()} onClick={() => setRemovedStart(null)}>×</button></div>
         <div class="editor-removed-code"><Index each={removedLines()}>{(html, index) => <div class="editor-removed-row" data-line={change().removed!.startLine + index}><span innerHTML={html()} /></div>}</Index></div>
       </section>}</Show>
-      <div class="editor-status" style={{ display: shown() ? undefined : "none" }}><span>Ln {caretLine() + 1}</span><span>{readOnly() ? "Read-only" : saving() ? "Saving…" : dirty() ? "Unsaved · Ctrl+S to save" : "Saved to working tree"}</span></div>
+      <div class="editor-status"><span>Ln {caretLine() + 1}</span><span>{readOnly() ? "Read-only" : saving() ? "Saving…" : dirty() ? "Unsaved · Ctrl+S to save" : "Saved to working tree"}</span></div>
     </aside>
   </>;
 }
