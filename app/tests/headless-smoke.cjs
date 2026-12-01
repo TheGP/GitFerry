@@ -2057,10 +2057,16 @@ async function exerciseSideEditor(page, repository) {
   await openRepo(page, unborn);
   await page.waitForFunction(() => document.querySelector(".editor-input")?.value === "export const fresh = false;\n");
   await page.waitForFunction(() => !document.querySelector(".editor-overview-marker"));
+  await openRepo(page, repository);
+  fs.unlinkSync(path.join(unborn, "fresh.ts"));
+  git(unborn, "add", "--", "fresh.ts");
+  await openRepo(page, unborn);
+  await page.waitForSelector(".editor-error");
+  assert.equal(await page.$eval(".editor-input", input => input.value), "export const fresh = false;\n", "External removal reports an error while keeping the last buffer copyable");
   await click(page, "button[aria-label='Close editor']");
   await mcp(page, "close_repository", { repository: unborn });
   await openRepo(page, repository);
-  console.log("Side editor: repeated navigation, drafts, clean-file commits and restored unborn repository markers passed");
+  console.log("Side editor: repeated navigation, drafts, clean-file commits, removals and restored unborn repository markers passed");
 }
 
 async function exerciseComparisonBase(page) {

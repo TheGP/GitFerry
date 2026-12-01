@@ -51,7 +51,7 @@ function insertText(input: HTMLTextAreaElement, text: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-export function FileEditor(props: { target: EditorTarget; baselineRevision?: string; loadBaseline?: (repo: string, path: string, commit?: string) => Promise<string>; revision?: string; width: number; expanded?: boolean; onToggleExpand?: () => void; active: boolean; conflicted: boolean; externalEditorLabel: string; onOpenExternal: (repo: string, path: string, line: number) => Promise<void>; onMarkResolved: (remaining: number) => void; load: (repo: string, path: string, commit?: string) => Promise<string>; save: (repo: string, path: string, content: string, expected: string) => Promise<void>; onDirty: (dirty: boolean) => void; onClose: () => void; onClearAnnotation: () => void; onResize: (event: PointerEvent) => void }) {
+export function FileEditor(props: { target: EditorTarget; baselineRevision?: string; loadBaseline?: (repo: string, path: string, commit?: string) => Promise<string>; revision?: string | object; width: number; expanded?: boolean; onToggleExpand?: () => void; active: boolean; conflicted: boolean; externalEditorLabel: string; onOpenExternal: (repo: string, path: string, line: number) => Promise<void>; onMarkResolved: (remaining: number) => void; load: (repo: string, path: string, commit?: string) => Promise<string>; save: (repo: string, path: string, content: string, expected: string) => Promise<void>; onDirty: (dirty: boolean) => void; onClose: () => void; onClearAnnotation: () => void; onResize: (event: PointerEvent) => void }) {
   let scroller!: HTMLDivElement;
   let rowsElement!: HTMLDivElement;
   let input!: HTMLTextAreaElement;
@@ -300,7 +300,7 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
     if (doc()) reveal();
     else if (!loading()) void load(false); // Retry a failed open; share an in-flight read.
   }, { defer: true }));
-  // The file changed on disk (a discard, a checkout, another editor): pick it up unless there are unsaved edits.
+  // Repository snapshots or revision tokens pick up disk changes while preserving unsaved edits.
   createEffect(on(createMemo(() => props.revision), () => { if (doc() && !readOnly() && !dirty() && !saving()) void load(true); }, { defer: true }));
 
   function updateCaret() {
