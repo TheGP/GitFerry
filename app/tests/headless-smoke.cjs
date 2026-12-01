@@ -2045,10 +2045,22 @@ async function exerciseSideEditor(page, repository) {
   await page.waitForFunction(() => !document.querySelector(".repo-startup") && document.querySelector(".editor-overview-marker.added") && !document.querySelector(".editor-overview")?.title.includes("unavailable"));
   assert.equal(await page.$eval(".editor-input", input => input.value), "export const fresh = true;\n");
   assert.equal(git(unborn, "status", "--porcelain"), "?? fresh.ts", "Restoring markers never commits or stages an unborn file");
+  git(unborn, "config", "user.name", "GitFerry Test");
+  git(unborn, "config", "user.email", "gitferry@example.test");
+  git(unborn, "add", "fresh.ts");
+  git(unborn, "commit", "-m", "Track editor file");
+  await page.waitForFunction(() => !document.querySelector(".editor-overview-marker"));
+  await openRepo(page, repository);
+  fs.writeFileSync(path.join(unborn, "fresh.ts"), "export const fresh = false;\n");
+  git(unborn, "commit", "-am", "Update clean editor file");
+  assert.equal(git(unborn, "status", "--porcelain"), "");
+  await openRepo(page, unborn);
+  await page.waitForFunction(() => document.querySelector(".editor-input")?.value === "export const fresh = false;\n");
+  await page.waitForFunction(() => !document.querySelector(".editor-overview-marker"));
   await click(page, "button[aria-label='Close editor']");
   await mcp(page, "close_repository", { repository: unborn });
   await openRepo(page, repository);
-  console.log("Side editor: drafts, delayed saves and restored unborn repository markers passed");
+  console.log("Side editor: repeated navigation, drafts, clean-file commits and restored unborn repository markers passed");
 }
 
 async function exerciseComparisonBase(page) {
