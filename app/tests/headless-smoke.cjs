@@ -2028,7 +2028,27 @@ async function exerciseSideEditor(page, repository) {
   fs.writeFileSync(base, original); fs.writeFileSync(otherFile, otherOriginal);
   await shortcut(page, "r");
   await page.waitForFunction(() => [...document.querySelectorAll('.summary-diff-card[data-path="base.txt"] .line-text')].some(row => row.textContent === "two changed"));
-  console.log("Side editor: drafts survive loading and unavailable repositories; delayed saves stay with their document");
+  const unborn = path.join(sandbox, "editor-unborn");
+  fs.mkdirSync(unborn);
+  git(unborn, "init", "-b", "main");
+  fs.writeFileSync(path.join(unborn, "fresh.ts"), "export const fresh = true;\n");
+  await openRepo(page, unborn);
+  await page.waitForSelector('.summary-diff-card[data-path="fresh.ts"] .line-text');
+  await click(page, '.summary-diff-card[data-path="fresh.ts"] .line-text', { count: 2 });
+  await page.waitForSelector(".editor-overview-marker.added");
+  let finishUnbornRestore;
+  snapshotGate = { paths: [], holdPaths: [unborn], promise: new Promise(resolve => { finishUnbornRestore = resolve; }) };
+  await page.reload();
+  await waitUntil(() => snapshotGate.paths.includes(unborn), "unborn repository restore");
+  await page.waitForFunction(() => document.querySelector(".editor-overview")?.title.includes("Repository is not ready"));
+  snapshotGate = null; finishUnbornRestore();
+  await page.waitForFunction(() => !document.querySelector(".repo-startup") && document.querySelector(".editor-overview-marker.added") && !document.querySelector(".editor-overview")?.title.includes("unavailable"));
+  assert.equal(await page.$eval(".editor-input", input => input.value), "export const fresh = true;\n");
+  assert.equal(git(unborn, "status", "--porcelain"), "?? fresh.ts", "Restoring markers never commits or stages an unborn file");
+  await click(page, "button[aria-label='Close editor']");
+  await mcp(page, "close_repository", { repository: unborn });
+  await openRepo(page, repository);
+  console.log("Side editor: drafts, delayed saves and restored unborn repository markers passed");
 }
 
 async function exerciseComparisonBase(page) {
