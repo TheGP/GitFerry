@@ -114,7 +114,7 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   const fileName = () => props.target.path.split(/[\\/]/).pop() ?? props.target.path;
   const readOnly = () => Boolean(props.target.commit) || props.target.readOnly === true;
   const revisionLabel = () => props.target.revisionLabel ?? props.target.commit?.split("..").map(part => part.slice(0, 8)).join("..") ?? "Working tree";
-  // The editor stays open across repository tabs; a tab other than the file's own shows it empty (the file stays loaded).
+  // Hide the pane on other repository tabs while keeping the file and any unsaved edits loaded.
   const shown = createMemo(() => props.active && Boolean(props.target.path));
   let alignmentFrame = 0, alignmentGutter: HTMLElement | undefined;
   const alignmentObserver = new ResizeObserver(queueAlignment);

@@ -2986,6 +2986,14 @@ function App() {
   createEffect(on(() => [activePath(), selected(), choice()?.path, choice()?.target], () => setDiffSelection({ rows: [], hunkIndex: null })));
   const [fileLinksReady, setFileLinksReady] = createSignal(false);
   const [waitingFileLinks, setWaitingFileLinks] = createSignal(0);
+  const hiddenEditorDraft = createMemo(() => {
+    const target = sideEditor();
+    return target && sideEditorDirty() && (target.repo !== activePath() || expandedPane() === "changes") ? target : null;
+  });
+  function returnToEditorDraft(target: EditorTarget) {
+    activateTab(target.repo);
+    if (sideEditorVisible() && expandedPane() === "changes") toggleExpandedPane("changes");
+  }
   const sameLinkedEditor = (link: ResolvedFileLink) => {
     const target = sideEditor();
     return Boolean(target && !target.commit && !target.readOnly && repositoryKey(target.repo) === repositoryKey(link.repository) && target.path === link.file);
@@ -3153,7 +3161,14 @@ function App() {
   return <div class="app-shell" onFocusIn={rememberPane} onPointerDown={event => { rememberPane(event); if (event.target instanceof Element) { if (!event.target.closest(".push-control")) { setPushMenu(false); setPullMenu(false); setMoreMenu(false); } if (!event.target.closest(".status-control")) setErrorDetails(false); if (!event.target.closest(".stash-control")) setStashMenu(false); if (!event.target.closest(".tab-navigation")) setTabListOpen(false); if (!event.target.closest(".ref-action-popover, .ref-action-trigger")) setRefMenu(null); if (!event.target.closest(".file-action-popover")) setFileMenu(null); if (!event.target.closest(".worktree-action-popover")) setWorktreeMenu(null); } }}>
     <Show when={draggingFolder()}><div class="drop-overlay"><div><strong>Open repository</strong><span>Drop a Git folder here</span></div></div></Show>
     <FindBar />
-    <Show when={waitingFileLinks()}><div class="file-link-waiting" role="status">{waitingFileLinks()} file link{waitingFileLinks() === 1 ? " is" : "s are"} waiting. Save or cancel your editor changes, or finish the current operation, to continue.</div></Show>
+    <Show when={waitingFileLinks()}><div class="file-link-waiting">
+      <span role="status">{waitingFileLinks()} file link{waitingFileLinks() === 1 ? " is" : "s are"} waiting.{" "}
+        <Show when={hiddenEditorDraft()} fallback="Save or cancel your editor changes, or finish the current operation, to continue.">{draft => <>
+          Unsaved edits in <strong title={draft().repo}>{sideEditorRepository()?.name ?? draft().repo} / {draft().path}</strong>.
+        </>}</Show>
+      </span>
+      <Show when={hiddenEditorDraft()}>{draft => <button type="button" onClick={() => returnToEditorDraft(draft())}>Return to draft</button>}</Show>
+    </div></Show>
     <header class="tabbar">
       <div class={`tab-strip ${tabDrag()?.kind === "repository" ? "reordering" : ""}`} ref={tabStrip} onScroll={updateTabScroll} onWheel={event => { if (tabOverflow() && Math.abs(event.deltaY) > Math.abs(event.deltaX)) { event.preventDefault(); tabStrip.scrollLeft += event.deltaY; } }}>
       <For each={groupedTabs()}>{(item, index) => <div style={{ transform: tabShift(item.path, index()) }} class={`repo-tab ${repositoryActive(item) ? "active" : ""} ${item.loading ? "loading" : ""} ${item.loadError ? "unavailable" : ""} ${tabDrag()?.kind === "repository" && tabDrag()?.path === item.path ? `dragging ${tabDrag()!.settling ? "settling" : ""}` : ""}`} onPointerDown={event => startTabDrag(item.path, event)}>

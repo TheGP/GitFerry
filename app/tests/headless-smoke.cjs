@@ -1673,9 +1673,18 @@ async function exerciseFileLinks(page) {
   await page.waitForFunction(() => document.querySelector(".editor-input")?.selectionStart === 10);
   assert.equal(await page.$eval(".editor-input", input => input.value), "unsaved\nsecond line\n", "Same-file links retain unsaved text");
   assert.equal(fs.readFileSync(path.join(root, "new.txt"), "utf8"), "😀x\nsecond\n");
+  await openRepo(page, nested);
+  await page.waitForSelector(".editor-pane", { hidden: true });
   await deliverFileLink(page, fileLinkUrl(path.join(root, clean)));
   await page.waitForSelector(".file-link-waiting");
+  assert.match(await page.$eval(".file-link-waiting strong", label => label.textContent), /file-links \/ new\.txt/);
+  assert.equal(await page.$eval(".file-link-waiting strong", label => label.title), root);
+  assert.equal(await page.evaluate(() => localStorage.getItem("gitferry.activeTab")), nested);
+  await click(page, ".file-link-waiting button");
+  await page.waitForSelector(".editor-pane", { visible: true });
+  assert.equal(await page.evaluate(() => localStorage.getItem("gitferry.activeTab")), root, "Returning to the draft activates its owning tab");
   assert.equal(await page.$eval(".editor-input", input => input.value), "unsaved\nsecond line\n");
+  assert.equal(fs.readFileSync(path.join(root, "new.txt"), "utf8"), "😀x\nsecond\n", "Returning to a draft must not save it");
   await page.locator(".editor-save").click();
   await waitEditor(root, clean, content);
   await page.waitForFunction(() => !document.querySelector(".file-link-waiting"));
@@ -2038,11 +2047,19 @@ async function exerciseSideEditor(page, repository) {
   const unborn = path.join(sandbox, "editor-unborn");
   fs.mkdirSync(unborn);
   git(unborn, "init", "-b", "main");
-  fs.writeFileSync(path.join(unborn, "fresh.ts"), "export const fresh = true;\n");
+  const fresh = "export const fresh = true;\n" + Array.from({ length: 200 }, (_, index) => `// line ${index + 2}\n`).join("");
+  const updatedFresh = fresh.replace("true", "false");
+  fs.writeFileSync(path.join(unborn, "fresh.ts"), fresh);
   await openRepo(page, unborn);
   await page.waitForSelector('.summary-diff-card[data-path="fresh.ts"] .line-text');
   await click(page, '.summary-diff-card[data-path="fresh.ts"] .line-text', { count: 2 });
   await page.waitForSelector(".editor-overview-marker.added");
+  const restoredLine = 160;
+  await page.evaluate(line => {
+    const key = "gitferry.sideEditor";
+    const target = JSON.parse(localStorage.getItem(key));
+    localStorage.setItem(key, JSON.stringify({ ...target, line }));
+  }, restoredLine);
   let finishUnbornRestore;
   snapshotGate = { paths: [], holdPaths: [unborn], promise: new Promise(resolve => { finishUnbornRestore = resolve; }) };
   await page.reload();
@@ -2050,7 +2067,13 @@ async function exerciseSideEditor(page, repository) {
   await page.waitForFunction(() => document.querySelector(".editor-overview")?.title.includes("Repository is not ready"));
   snapshotGate = null; finishUnbornRestore();
   await page.waitForFunction(() => !document.querySelector(".repo-startup") && document.querySelector(".editor-overview-marker.added") && !document.querySelector(".editor-overview")?.title.includes("unavailable"));
-  assert.equal(await page.$eval(".editor-input", input => input.value), "export const fresh = true;\n");
+  await page.waitForFunction(line => {
+    const row = document.querySelector(`.editor-row:nth-child(${line})`).getBoundingClientRect();
+    const viewport = document.querySelector(".editor-scroll").getBoundingClientRect();
+    return row.height > 0 && row.top >= viewport.top && row.bottom <= viewport.bottom
+      && document.querySelector(".editor-status > span").textContent === `Ln ${line}`;
+  }, {}, restoredLine);
+  assert.equal(await page.$eval(".editor-input", input => input.value), fresh);
   assert.equal(git(unborn, "status", "--porcelain"), "?? fresh.ts", "Restoring markers never commits or stages an unborn file");
   git(unborn, "config", "user.name", "GitFerry Test");
   git(unborn, "config", "user.email", "gitferry@example.test");
@@ -2058,18 +2081,18 @@ async function exerciseSideEditor(page, repository) {
   git(unborn, "commit", "-m", "Track editor file");
   await page.waitForFunction(() => !document.querySelector(".editor-overview-marker"));
   await openRepo(page, repository);
-  fs.writeFileSync(path.join(unborn, "fresh.ts"), "export const fresh = false;\n");
+  fs.writeFileSync(path.join(unborn, "fresh.ts"), updatedFresh);
   git(unborn, "commit", "-am", "Update clean editor file");
   assert.equal(git(unborn, "status", "--porcelain"), "");
   await openRepo(page, unborn);
-  await page.waitForFunction(() => document.querySelector(".editor-input")?.value === "export const fresh = false;\n");
+  await page.waitForFunction(text => document.querySelector(".editor-input")?.value === text, {}, updatedFresh);
   await page.waitForFunction(() => !document.querySelector(".editor-overview-marker"));
   await openRepo(page, repository);
   fs.unlinkSync(path.join(unborn, "fresh.ts"));
   git(unborn, "add", "--", "fresh.ts");
   await openRepo(page, unborn);
   await page.waitForSelector(".editor-error");
-  assert.equal(await page.$eval(".editor-input", input => input.value), "export const fresh = false;\n", "External removal reports an error while keeping the last buffer copyable");
+  assert.equal(await page.$eval(".editor-input", input => input.value), updatedFresh, "External removal reports an error while keeping the last buffer copyable");
   await click(page, "button[aria-label='Close editor']");
   await mcp(page, "close_repository", { repository: unborn });
   await openRepo(page, repository);

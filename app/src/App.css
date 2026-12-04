@@ -860,7 +860,10 @@ button.row-action.armed, button.row-action.armed:hover:not(:disabled), .line-sel
 .error-details-actions button { padding: 5px 10px; border: 1px solid var(--theme-border); border-radius: 3px; background: var(--theme-raised); color: var(--theme-text); font-size: 13px; }
 .error-details-actions button:hover { background: var(--theme-hover); }
 
-.file-link-waiting { flex: none; padding: 8px 14px; background: var(--theme-accent-soft); color: var(--theme-text); font-size: 13px; }
+.file-link-waiting { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 14px; background: var(--theme-accent-soft); color: var(--theme-text); font-size: 13px; }
+.file-link-waiting span { min-width: 0; overflow-wrap: anywhere; }
+.file-link-waiting button { padding: 4px 8px; border: 1px solid var(--theme-border); border-radius: 3px; background: var(--theme-raised); color: var(--theme-text); }
+.file-link-waiting button:hover { background: var(--theme-hover); }
 
 /* The separate sticky scrollbar stays reachable halfway through a long Summary file. */
 .diff-surface { position: relative; min-width: 0; }
