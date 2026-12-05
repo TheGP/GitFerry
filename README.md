@@ -82,7 +82,7 @@ Edit working files and save with **Ctrl+S**. Saving a staged file also stages th
 | **Enter** | Expand or collapse the selected file |
 | **Ctrl+Enter** | Commit staged changes |
 | **Ctrl+S** | Save an edited file |
-| **Ctrl+F** | Find displayed text, including diffs and unsaved editor contents |
+| **Ctrl+F / Cmd+F** | Find text in the Changes pane or open file, depending on which pane you last used |
 | **F** while reading Changes | Expand Changes across the app window; press again to restore |
 | **Ctrl+Shift+F** | Expand the active Changes/editor pane across the app window; press again to restore |
 | **Ctrl+Shift+1 / Ctrl+Shift+2** | Expand or restore Changes / editor directly |

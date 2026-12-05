@@ -98,11 +98,13 @@ def painted_multiline_selection(page):
 def repeated_find(page):
     editor = page.locator(".editor-input")
     before = editor.input_value()
+    editor.focus()
     page.keyboard.press("Control+f")
-    search = page.get_by_role("searchbox", name="Find in view")
+    search = page.get_by_role("searchbox", name="Find in file")
     search.fill("loading")
     count = page.locator(".find-count")
     total = int(count.inner_text().split(" of ")[1])
+    assert total == before.lower().count("loading"), "File Find only counts matches in the open buffer"
     initial = int(count.inner_text().split(" of ")[0])
     for direction in (1, -1):
         for step in range(total * 2):
@@ -115,7 +117,7 @@ def repeated_find(page):
     page.screenshot(path="/tmp/gitferry-webkit-find-repeated-enter.png")
     page.keyboard.press("Escape")
     assert page.locator(".find-bar").count() == 0
-    print("WebKit: repeated Enter and Shift+Enter cycle through editor and diff matches without editing")
+    print("WebKit: repeated Enter and Shift+Enter cycle through file matches without editing")
 
 
 def short_window_dialogs(page):

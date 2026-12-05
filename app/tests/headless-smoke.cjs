@@ -1548,7 +1548,8 @@ async function exerciseFindInView(page) {
   await page.keyboard.down("Control"); await page.keyboard.press("f"); await page.keyboard.up("Control");
   await page.waitForSelector('.find-bar input');
   assert.equal(await page.$eval('.find-bar input', input => input.value), "findNeedleAlpha", "Find starts with the selected word");
-  assert.match(await page.$eval('.find-count', item => item.textContent), /\d+ of [2-9]/);
+  assert.equal(await page.$eval('.find-bar input', input => input.getAttribute("aria-label")), "Find in file");
+  assert.equal(await page.$eval('.find-count', item => item.textContent), "1 of 2", "Find counts the two file matches once and skips the same text in Changes");
   const before = await page.$eval('.find-count', item => item.textContent);
   await page.keyboard.press("Enter");
   assert.notEqual(await page.$eval('.find-count', item => item.textContent), before);
@@ -1593,6 +1594,18 @@ async function exerciseFindInView(page) {
   assert.equal(await selected(), "unsavedFindMarker");
   assert.equal(fs.readFileSync(file, "utf8"), text, "Find must not save edits");
   assert.ok(await page.$('.editor-tab-close.dirty'));
+  await click(page, "button.details-tab");
+  await shortcut(page, "f");
+  assert.equal(await page.$eval(".find-bar input", input => input.getAttribute("aria-label")), "Find in Changes");
+  await page.locator(".find-bar input").fill("unsavedFindMarker");
+  assert.equal(await page.$eval(".find-count", item => item.textContent), "No matches", "Changes Find cannot see unsaved text in the file pane");
+  await page.locator(".find-bar input").fill("function findNeedleAlpha");
+  assert.equal(await page.$eval(".find-count", item => item.textContent), "1 of 1", "Changes Find only counts the diff match");
+  await click(page, ".editor-breadcrumbs");
+  await shortcut(page, "f");
+  assert.equal(await page.$eval(".find-bar input", input => input.getAttribute("aria-label")), "Find in file");
+  await page.locator(".find-bar input").fill("previousName");
+  assert.equal(await page.$eval(".find-count", item => item.textContent), "No matches", "File Find skips removed code and the adjacent diff");
   await page.keyboard.press("Escape");
   await click(page, 'button[aria-label="Close editor"]'); await submitActionDialog(page);
   await openSummaryFile(page, "search.ts", "UNSTAGED");

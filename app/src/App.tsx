@@ -3160,7 +3160,7 @@ function App() {
 
   return <div class="app-shell" onFocusIn={rememberPane} onPointerDown={event => { rememberPane(event); if (event.target instanceof Element) { if (!event.target.closest(".push-control")) { setPushMenu(false); setPullMenu(false); setMoreMenu(false); } if (!event.target.closest(".status-control")) setErrorDetails(false); if (!event.target.closest(".stash-control")) setStashMenu(false); if (!event.target.closest(".tab-navigation")) setTabListOpen(false); if (!event.target.closest(".ref-action-popover, .ref-action-trigger")) setRefMenu(null); if (!event.target.closest(".file-action-popover")) setFileMenu(null); if (!event.target.closest(".worktree-action-popover")) setWorktreeMenu(null); } }}>
     <Show when={draggingFolder()}><div class="drop-overlay"><div><strong>Open repository</strong><span>Drop a Git folder here</span></div></div></Show>
-    <FindBar />
+    <FindBar activePane={() => (expandedPane() ?? activePane) === "editor" && sideEditorVisible() ? "editor" : "changes"} />
     <Show when={waitingFileLinks()}><div class="file-link-waiting">
       <span role="status">{waitingFileLinks()} file link{waitingFileLinks() === 1 ? " is" : "s are"} waiting.{" "}
         <Show when={hiddenEditorDraft()} fallback="Save or cancel your editor changes, or finish the current operation, to continue.">{draft => <>

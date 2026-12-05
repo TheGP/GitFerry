@@ -1,8 +1,13 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { findIgnored, pageMatches, pageMatchRects, revealPageMatch, selectPageMatch, type MatchRect, type PageMatch } from "./findInPage";
 
-export function FindBar() {
+type FindPane = "changes" | "editor";
+
+export function FindBar(props: { activePane: () => FindPane }) {
   const [open, setOpen] = createSignal(false), [query, setQuery] = createSignal("");
+  const [scope, setScope] = createSignal<FindPane>("changes");
+  const scopeLabel = () => scope() === "editor" ? "Find in file" : "Find in Changes";
+  const scopeRoot = () => document.querySelector<HTMLElement>(scope() === "editor" ? ".editor-pane .editor-scroll" : ".details-pane");
   const [matches, setMatches] = createSignal<PageMatch[]>([]), [index, setIndex] = createSignal(0), [rects, setRects] = createSignal<MatchRect[]>([]);
   let input!: HTMLInputElement, origin: HTMLElement | null = null, originOffset = 0;
   let timer: ReturnType<typeof setTimeout> | undefined, frame = 0;
@@ -17,7 +22,7 @@ export function FindBar() {
   function refresh(navigate = false) {
     clearTimeout(timer);
     if (!open()) return;
-    const previous = selected(), next = pageMatches(document.body, query());
+    const root = scopeRoot(), previous = selected(), next = root ? pageMatches(root, query()) : [];
     const kept = previous ? next.findIndex(item => item.surface.anchor === previous.surface.anchor && item.start === previous.start && item.end === previous.end) : -1;
     const nearby = next.findIndex(item => item.surface.anchor === origin && item.start >= originOffset);
     setMatches(next); setIndex(navigate ? Math.max(0, nearby) : kept >= 0 ? kept : Math.min(index(), Math.max(0, next.length - 1)));
@@ -29,6 +34,7 @@ export function FindBar() {
     if (matches().length) { setIndex(value => (value + direction + matches().length) % matches().length); reveal(); draw(); }
   }
   function close() {
+    refresh();
     const match = selected();
     setOpen(false); setRects([]); clearTimeout(timer);
     if (match) selectPageMatch(match);
@@ -36,10 +42,16 @@ export function FindBar() {
     else if (!match && origin?.isConnected) origin.focus({ preventScroll: true });
   }
   function show() {
-    if (!open()) {
-      origin = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const pane = props.activePane();
+    if (!open() || scope() !== pane) {
+      setScope(pane);
+      const root = scopeRoot(), focused = document.activeElement;
+      origin = focused instanceof HTMLElement && root?.contains(focused) ? focused : null;
       originOffset = origin instanceof HTMLTextAreaElement ? origin.selectionStart : 0;
-      const selection = origin instanceof HTMLTextAreaElement ? origin.value.slice(origin.selectionStart, origin.selectionEnd) : origin instanceof HTMLInputElement ? "" : window.getSelection()?.toString() ?? "";
+      const range = window.getSelection();
+      let selection = "";
+      if (origin instanceof HTMLTextAreaElement) selection = origin.value.slice(origin.selectionStart, origin.selectionEnd);
+      else if (!(origin instanceof HTMLInputElement) && range && root?.contains(range.anchorNode) && root.contains(range.focusNode)) selection = range.toString();
       if (selection && !/[\r\n]/.test(selection) && selection.length <= 512) setQuery(selection);
       setOpen(true); refresh(true);
     }
@@ -65,8 +77,8 @@ export function FindBar() {
   });
   return <div class="find-layer" data-find-ignore>
     <Show when={open()}>
-      <section class="find-bar" role="search" aria-label="Find in view">
-        <input ref={input} type="search" aria-label="Find in view" placeholder="Find in view" value={query()} onInput={event => { setQuery(event.currentTarget.value); refresh(true); }} />
+      <section class="find-bar" role="search" aria-label={scopeLabel()}>
+        <input ref={input} type="search" aria-label={scopeLabel()} placeholder={scopeLabel()} value={query()} onInput={event => { setQuery(event.currentTarget.value); refresh(true); }} />
         <span class="find-count" role="status" aria-live="polite">{matches().length ? `${index() + 1} of ${matches().length}` : query() ? "No matches" : ""}</span>
         <button disabled={!matches().length} aria-label="Previous match" title="Previous match (Shift+Enter)" onClick={() => move(-1)}>↑</button>
         <button disabled={!matches().length} aria-label="Next match" title="Next match (Enter)" onClick={() => move(1)}>↓</button>
