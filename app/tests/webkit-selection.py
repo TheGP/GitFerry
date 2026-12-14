@@ -181,8 +181,9 @@ def editor_annotation_selection(browser):
         comment = word_point(page, ".editor-annotation p", "Queue")
         code = word_point(page, ".editor-row:nth-child(184) .editor-code", "value184")
         top = page.locator(".editor-scroll").evaluate("scroll => scroll.scrollTop")
-        for points in ((comment, code), (code, comment)):
-            page.evaluate("window.getSelection().removeAllRanges()")
+        for reverse, points in enumerate(((comment, code), (code, comment))):
+            if reverse:
+                page.evaluate("window.getSelection().removeAllRanges()")
             page.mouse.move(**points[0]); page.mouse.down(); page.mouse.move(**points[1], steps=12); page.mouse.up()
             copied = page.evaluate("""() => {
               const selection = window.getSelection();

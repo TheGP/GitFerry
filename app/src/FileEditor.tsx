@@ -474,44 +474,49 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
     if (event.button !== 0 || !props.target.annotation || !doc() || !(event.target instanceof Element)) return;
     const pane = event.currentTarget as HTMLElement;
     const comment = ".editor-annotation p";
-    let selecting = Boolean(event.target.closest(comment));
-    if (!selecting && event.target !== input) return;
+    const startedInComment = Boolean(event.target.closest(comment));
+    if (!startedInComment && event.target !== input) return;
+    let combined = false;
 
     // A textarea is one indivisible element in a page selection. Hit the rendered
     // code instead while dragging from a comment, without replacing the edit buffer.
     pane.classList.add("selecting-annotation");
-    const anchor = selecting ? null : document.caretRangeFromPoint?.(event.clientX, event.clientY);
+    const anchor = document.caretRangeFromPoint?.(event.clientX, event.clientY);
     const originalScrollTop = scroller.scrollTop;
     rememberVisibleCodeStart();
-    if (selecting) input.blur();
+    if (startedInComment) input.blur();
     else pane.classList.remove("selecting-annotation");
 
-    function extend(move: MouseEvent) {
-      if (!anchor || !(move.buttons & 1)) return;
-      // A reverse drag starts as a normal textarea selection. Switch to a page
-      // range only when the pointer reaches the comment.
-      if (!selecting) {
-        if (!document.elementFromPoint(move.clientX, move.clientY)?.closest(comment)) return;
-        selecting = true;
-        input.blur();
-        pane.classList.add("selecting-annotation");
-        // A textarea drag can scroll up as it leaves the code. Keep the
-        // reading position and copy boundary from the start of this gesture.
-        scroller.scrollTop = originalScrollTop;
-      }
-      move.preventDefault();
-      const end = document.caretRangeFromPoint?.(move.clientX, move.clientY);
+    function setSelectionEnd(event: MouseEvent) {
+      if (!anchor) return;
+      scroller.scrollTop = originalScrollTop;
+      const end = document.caretRangeFromPoint?.(event.clientX, event.clientY);
       if (!end || !pane.contains(anchor.startContainer) || !pane.contains(end.startContainer)) return;
       window.getSelection()?.setBaseAndExtent(anchor.startContainer, anchor.startOffset, end.startContainer, end.startOffset);
     }
+    function extend(move: MouseEvent) {
+      if (!anchor || !(move.buttons & 1)) return;
+      const point = document.elementFromPoint(move.clientX, move.clientY);
+      if (!combined) {
+        if (!point?.closest(startedInComment ? ".editor-code" : comment)) return;
+        combined = true;
+        if (!startedInComment) {
+          input.blur();
+          pane.classList.add("selecting-annotation");
+        }
+      }
+      move.preventDefault();
+      setSelectionEnd(move);
+    }
     function stop(event?: Event) {
+      if (event instanceof MouseEvent && event.type === "mouseup" && combined) setSelectionEnd(event);
       pane.classList.remove("selecting-annotation");
       window.removeEventListener("mousemove", extend, true);
       window.removeEventListener("mouseup", stop, true);
       window.removeEventListener("dragend", stop, true);
       window.removeEventListener("blur", stop);
       endAnnotationDrag = undefined;
-      if (event?.type === "mouseup" && anchor && selecting) requestAnimationFrame(() => {
+      if (event?.type === "mouseup" && anchor && combined) requestAnimationFrame(() => {
         if (pane.contains(anchor.startContainer)) scroller.scrollTop = originalScrollTop;
       });
     }
