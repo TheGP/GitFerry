@@ -53,6 +53,8 @@
 .editor-code, .editor-input { padding: 0 16px 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; tab-size: 4; }
 .editor-code { min-width: 0; width: var(--editor-text-width, auto); color: var(--theme-text); }
 .editor-input { position: absolute; z-index: 1; top: 6px; bottom: 0; left: var(--editor-text-left, var(--editor-gutter)); width: var(--editor-text-width, calc(100% - var(--editor-gutter))); box-sizing: border-box; margin: 0; border: 0; outline: 0; resize: none; overflow: hidden; background: transparent; color: transparent; caret-color: var(--theme-text); font: inherit; line-height: inherit; letter-spacing: inherit; }
+.editor-pane.selecting-annotation .editor-input { pointer-events: none; }
+.editor-code::selection, .editor-code ::selection, .editor-annotation p::selection { background: #365f89; color: #fff; }
 .editor-input::selection { background: #365f89; color: #fff; }
 @supports (background: color-mix(in srgb, red, blue)) {
   .editor-input::selection { background: color-mix(in srgb, var(--theme-accent) 40%, var(--theme-details)); }
@@ -74,6 +76,7 @@
 .editor-annotation p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .editor-annotation-range { margin-top: 8px; }
 .editor-annotation-range button { padding: 2px 6px; border: 1px solid var(--theme-border); background: var(--theme-raised); color: #dcae55; font-size: 13px; cursor: pointer; }
+.editor-annotation-heading, .editor-annotation-range > button, .editor-line-number, .editor-conflict-actions { -webkit-user-select: none; user-select: none; }
 
 /* Merge conflicts: the current side green, the incoming side blue (as in VS Code), with accept buttons on the <<<<<<< line above the text. */
 .editor-row.conflict-current { background: color-mix(in srgb, #3fa66b 20%, transparent); }

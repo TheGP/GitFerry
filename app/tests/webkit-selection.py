@@ -166,6 +166,42 @@ def short_window_dialogs(page):
     print("WebKit: Settings, local/SSH repository dialog, palette and action menus fit 400/600/720px windows")
 
 
+def editor_annotation_selection(browser):
+    page = browser.new_page(viewport={"width": 1100, "height": 850})
+    try:
+        page.goto("http://127.0.0.1:1421/tests/editor-navigation.html?width=620&editable")
+        editor = page.locator(".editor-input")
+        editor.wait_for()
+        before = editor.input_value()
+        page.wait_for_function("document.querySelector('.editor-status > span')?.textContent === 'Ln 176'")
+        page.locator(".editor-scroll").evaluate("""scroll => {
+          const first = scroll.querySelector('.editor-row:nth-child(182)').getBoundingClientRect();
+          scroll.scrollTop = Math.ceil(scroll.scrollTop + first.top - scroll.getBoundingClientRect().top);
+        }""")
+        comment = word_point(page, ".editor-annotation p", "Queue")
+        code = word_point(page, ".editor-row:nth-child(184) .editor-code", "value184")
+        for points in ((comment, code), (code, comment)):
+            page.evaluate("window.getSelection().removeAllRanges()")
+            page.mouse.move(**points[0]); page.mouse.down(); page.mouse.move(**points[1], steps=12); page.mouse.up()
+            copied = page.evaluate("""() => {
+              const selection = window.getSelection();
+              if (selection.isCollapsed) throw new Error('Selection collapsed before copying');
+              const clipboardData = new DataTransfer();
+              document.dispatchEvent(new ClipboardEvent('copy', {bubbles: true, cancelable: true, clipboardData}));
+              return clipboardData.getData('text/plain');
+            }""")
+            assert "work within this process" in copied and "const value183 = 183;" in copied, copied
+            assert "const value175" not in copied and "const value185" not in copied, copied
+            assert "Queue" not in copied and "= 184;" not in copied, copied
+            assert not page.locator(".editor-pane.selecting-annotation").count()
+            assert editor.input_value() == before
+        page.mouse.click(**code)
+        assert editor.evaluate("input => document.activeElement === input"), "A subsequent click still enters the editor"
+        print("WebKit: AI comments and visible code copy together in both drag directions")
+    finally:
+        page.close()
+
+
 def editor_range_navigation(browser):
     page = browser.new_page(viewport={"width": 1100, "height": 600})
     errors = []
@@ -799,6 +835,7 @@ def main():
                 return
             if os.environ.get("GITFERRY_WEBKIT_NAVIGATION_ONLY"):
                 try:
+                    editor_annotation_selection(browser)
                     editor_range_navigation(browser)
                 finally:
                     browser.close()

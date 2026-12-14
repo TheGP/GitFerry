@@ -411,9 +411,114 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   const annotationRanges = () => props.target.annotation?.ranges ?? (props.target.annotation ? [props.target.annotation] : []);
   const annotationCurrent = createMemo(() => props.target.annotationContent === undefined || !doc() || props.target.annotationContent === doc()?.text);
   const isHighlighted = (index: number) => annotationCurrent() && annotationRanges().some(range => index + 1 >= range.startLine && index + 1 <= (range.endLine ?? range.startLine));
+  let firstSelectedCodeRow = 0;
+  let firstSelectedCodeCaret: Range | null = null;
+  function rememberVisibleCodeStart() {
+    const top = scroller.getBoundingClientRect().top, rows = rowsElement.children;
+    let low = 0, high = rows.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (rows[middle].getBoundingClientRect().bottom <= top) low = middle + 1;
+      else high = middle;
+    }
+    firstSelectedCodeRow = low;
+    firstSelectedCodeCaret = null;
+    const code = rows[low]?.querySelector<HTMLElement>(".editor-code");
+    const bounds = code?.getBoundingClientRect();
+    if (code && bounds && bounds.top < top) {
+      const caret = document.caretRangeFromPoint?.(bounds.left + parseFloat(getComputedStyle(code).paddingLeft) + 1, top + 1);
+      if (caret && code.contains(caret.startContainer)) firstSelectedCodeCaret = caret;
+    }
+  }
+  function copyAnnotationAndCode(event: ClipboardEvent) {
+    const selection = window.getSelection();
+    if (!event.clipboardData || !selection?.rangeCount || selection.isCollapsed || document.activeElement === input) return;
+    const range = selection.getRangeAt(0);
+    const start = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
+    const annotation = start?.closest(".editor-annotation");
+    if (!annotation || !rowsElement?.contains(range.endContainer) || annotation.closest(".editor-pane") !== scroller.closest(".editor-pane")) return;
+    const parts: string[] = [];
+    function append(element: Element, firstCaret?: Range | null) {
+      if (!range.intersectsNode(element)) return;
+      const contents = document.createRange();
+      contents.selectNodeContents(element);
+      const part = range.cloneRange();
+      const start = firstCaret && element.contains(firstCaret.startContainer) ? firstCaret : contents;
+      if (part.compareBoundaryPoints(Range.START_TO_START, start) < 0) part.setStart(start.startContainer, start.startOffset);
+      if (part.compareBoundaryPoints(Range.END_TO_END, contents) > 0) part.setEnd(contents.endContainer, contents.endOffset);
+      parts.push(part.toString());
+    }
+    const annotationBounds = annotation.getBoundingClientRect();
+    for (const paragraph of annotation.querySelectorAll("p")) {
+      const rect = paragraph.getBoundingClientRect();
+      if (rect.bottom > annotationBounds.top && rect.top < annotationBounds.bottom) append(paragraph);
+    }
+    // The DOM range also crosses the code above the scroll viewport. Copy only
+    // the portion reached by the drag, with no line numbers or controls.
+    for (let index = firstSelectedCodeRow; index < rowsElement.children.length; index++) {
+      const row = rowsElement.children[index];
+      if (!range.intersectsNode(row)) break;
+      const code = row.querySelector(".editor-code");
+      if (code) append(code, index === firstSelectedCodeRow ? firstSelectedCodeCaret : null);
+    }
+    event.clipboardData.setData("text/plain", parts.join("\n"));
+    event.preventDefault();
+  }
+  document.addEventListener("copy", copyAnnotationAndCode);
+  onCleanup(() => document.removeEventListener("copy", copyAnnotationAndCode));
+
+  let endAnnotationDrag: (() => void) | undefined;
+  onCleanup(() => endAnnotationDrag?.());
+  function selectAnnotationAndCode(event: MouseEvent) {
+    endAnnotationDrag?.();
+    if (event.button !== 0 || !props.target.annotation || !doc() || !(event.target instanceof Element)) return;
+    const pane = event.currentTarget as HTMLElement;
+    const comment = ".editor-annotation p";
+    let selecting = Boolean(event.target.closest(comment));
+    if (!selecting && event.target !== input) return;
+
+    // A textarea is one indivisible element in a page selection. Hit the rendered
+    // code instead while dragging from a comment, without replacing the edit buffer.
+    pane.classList.add("selecting-annotation");
+    const anchor = selecting ? null : document.caretRangeFromPoint?.(event.clientX, event.clientY);
+    if (selecting) {
+      input.blur();
+      rememberVisibleCodeStart();
+    } else pane.classList.remove("selecting-annotation");
+
+    function extend(move: MouseEvent) {
+      if (!anchor || !(move.buttons & 1)) return;
+      // A reverse drag starts as a normal textarea selection. Switch to a page
+      // range only when the pointer reaches the comment.
+      if (!selecting) {
+        if (!document.elementFromPoint(move.clientX, move.clientY)?.closest(comment)) return;
+        selecting = true;
+        input.blur();
+        pane.classList.add("selecting-annotation");
+        rememberVisibleCodeStart();
+      }
+      move.preventDefault();
+      const end = document.caretRangeFromPoint?.(move.clientX, move.clientY);
+      if (!end || !pane.contains(anchor.startContainer) || !pane.contains(end.startContainer)) return;
+      window.getSelection()?.setBaseAndExtent(anchor.startContainer, anchor.startOffset, end.startContainer, end.startOffset);
+    }
+    function stop() {
+      pane.classList.remove("selecting-annotation");
+      window.removeEventListener("mousemove", extend, true);
+      window.removeEventListener("mouseup", stop, true);
+      window.removeEventListener("dragend", stop, true);
+      window.removeEventListener("blur", stop);
+      endAnnotationDrag = undefined;
+    }
+    endAnnotationDrag = stop;
+    window.addEventListener("mousemove", extend, true);
+    window.addEventListener("mouseup", stop, true);
+    window.addEventListener("dragend", stop, true);
+    window.addEventListener("blur", stop);
+  }
   return <>
     <div class="splitter editor-splitter" style={{ display: shown() ? undefined : "none" }} onPointerDown={event => props.onResize(event)} />
-    <aside class="editor-pane" style={{ width: `${props.width}px`, display: shown() ? undefined : "none" }} aria-label={`Editor for ${props.target.path}`}>
+    <aside class="editor-pane" style={{ width: `${props.width}px`, display: shown() ? undefined : "none" }} aria-label={`Editor for ${props.target.path}`} onMouseDown={selectAnnotationAndCode}>
       <div class="editor-tabs"><div class="editor-tab" title={props.target.path}><span class="editor-tab-name">{fileName()}</span><Show when={dirty()} fallback={<button class="editor-tab-close" title="Close editor (Esc)" aria-label="Close editor" onClick={props.onClose}>×</button>}><button class="editor-tab-close dirty" title="Unsaved changes. Close editor" aria-label="Close editor" onClick={props.onClose}><span class="dirty-dot" /></button></Show></div>
         <div class="editor-tabs-actions"><Show when={props.onToggleExpand}>{toggle => <PaneExpandButton pane="editor" expanded={Boolean(props.expanded)} onToggle={toggle()} />}</Show><Show when={!readOnly() && conflicts().length}><button class="editor-conflict-count" title="Go to the next conflict" onClick={nextConflict}>{conflicts().length} conflict{conflicts().length === 1 ? "" : "s"}</button></Show><Show when={props.conflicted && !readOnly()}><button class="editor-mark-resolved" disabled={saving()} title="Save and stage the file as resolved" onClick={() => void markResolved()}>Mark resolved</button></Show><button class="editor-open-external" disabled={!doc() || saving() || openingExternal()} aria-label={`Open ${fileName()} in ${props.externalEditorLabel}`} title={`Open working-tree file in ${props.externalEditorLabel} at line ${caretLine() + 1}${dirty() ? ". Unsaved edits stay in GitFerry." : ""}`} onClick={() => void openExternal()}>{openingExternal() ? "Opening…" : "Open in editor"}</button><Show when={readOnly()} fallback={<button class="editor-save" disabled={!dirty() || saving()} title="Save (Ctrl+S)" onClick={() => void save()}>{saving() ? "Saving…" : "Save"}</button>}><span class="editor-commit" title={`As of ${props.target.commit ?? "working tree"}`}>{revisionLabel()} · read-only</span></Show></div></div>
       <div class="editor-breadcrumbs" title={props.target.path}><Index each={crumbs()}>{(part, index) => <><Show when={index}><span class="editor-crumb-separator">›</span></Show><span class={index === crumbs().length - 1 ? "editor-crumb-file" : ""}>{part()}</span></>}</Index></div>
