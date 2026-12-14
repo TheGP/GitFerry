@@ -481,10 +481,10 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
     // code instead while dragging from a comment, without replacing the edit buffer.
     pane.classList.add("selecting-annotation");
     const anchor = selecting ? null : document.caretRangeFromPoint?.(event.clientX, event.clientY);
-    if (selecting) {
-      input.blur();
-      rememberVisibleCodeStart();
-    } else pane.classList.remove("selecting-annotation");
+    const originalScrollTop = scroller.scrollTop;
+    rememberVisibleCodeStart();
+    if (selecting) input.blur();
+    else pane.classList.remove("selecting-annotation");
 
     function extend(move: MouseEvent) {
       if (!anchor || !(move.buttons & 1)) return;
@@ -495,20 +495,25 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
         selecting = true;
         input.blur();
         pane.classList.add("selecting-annotation");
-        rememberVisibleCodeStart();
+        // A textarea drag can scroll up as it leaves the code. Keep the
+        // reading position and copy boundary from the start of this gesture.
+        scroller.scrollTop = originalScrollTop;
       }
       move.preventDefault();
       const end = document.caretRangeFromPoint?.(move.clientX, move.clientY);
       if (!end || !pane.contains(anchor.startContainer) || !pane.contains(end.startContainer)) return;
       window.getSelection()?.setBaseAndExtent(anchor.startContainer, anchor.startOffset, end.startContainer, end.startOffset);
     }
-    function stop() {
+    function stop(event?: Event) {
       pane.classList.remove("selecting-annotation");
       window.removeEventListener("mousemove", extend, true);
       window.removeEventListener("mouseup", stop, true);
       window.removeEventListener("dragend", stop, true);
       window.removeEventListener("blur", stop);
       endAnnotationDrag = undefined;
+      if (event?.type === "mouseup" && anchor && selecting) requestAnimationFrame(() => {
+        if (pane.contains(anchor.startContainer)) scroller.scrollTop = originalScrollTop;
+      });
     }
     endAnnotationDrag = stop;
     window.addEventListener("mousemove", extend, true);

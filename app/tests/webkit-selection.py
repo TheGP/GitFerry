@@ -180,6 +180,7 @@ def editor_annotation_selection(browser):
         }""")
         comment = word_point(page, ".editor-annotation p", "Queue")
         code = word_point(page, ".editor-row:nth-child(184) .editor-code", "value184")
+        top = page.locator(".editor-scroll").evaluate("scroll => scroll.scrollTop")
         for points in ((comment, code), (code, comment)):
             page.evaluate("window.getSelection().removeAllRanges()")
             page.mouse.move(**points[0]); page.mouse.down(); page.mouse.move(**points[1], steps=12); page.mouse.up()
@@ -194,6 +195,7 @@ def editor_annotation_selection(browser):
             assert "const value175" not in copied and "const value185" not in copied, copied
             assert "Queue" not in copied and "= 184;" not in copied, copied
             assert not page.locator(".editor-pane.selecting-annotation").count()
+            page.wait_for_function("top => Math.abs(document.querySelector('.editor-scroll').scrollTop - top) < 1", arg=top)
             assert editor.input_value() == before
         page.mouse.click(**code)
         assert editor.evaluate("input => document.activeElement === input"), "A subsequent click still enters the editor"
