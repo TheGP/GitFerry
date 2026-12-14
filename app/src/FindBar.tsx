@@ -36,22 +36,25 @@ export function FindBar(props: { activePane: () => FindPane }) {
   function close() {
     refresh();
     const match = selected();
+    const previousFocus = origin;
+    origin = null;
     setOpen(false); setRects([]); clearTimeout(timer);
     if (match) selectPageMatch(match);
     if (match?.surface.input) match.surface.input.focus({ preventScroll: true });
-    else if (!match && origin?.isConnected) origin.focus({ preventScroll: true });
+    else if (!match && previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
   }
   function show() {
     const pane = props.activePane();
     if (!open() || scope() !== pane) {
       setScope(pane);
       const root = scopeRoot(), focused = document.activeElement;
-      origin = focused instanceof HTMLElement && root?.contains(focused) ? focused : null;
-      originOffset = origin instanceof HTMLTextAreaElement ? origin.selectionStart : 0;
+      if (focused instanceof HTMLElement && !findIgnored(focused)) origin = focused;
+      const scopedInput = focused instanceof HTMLTextAreaElement && root?.contains(focused) ? focused : null;
+      originOffset = scopedInput?.selectionStart ?? 0;
       const range = window.getSelection();
       let selection = "";
-      if (origin instanceof HTMLTextAreaElement) selection = origin.value.slice(origin.selectionStart, origin.selectionEnd);
-      else if (!(origin instanceof HTMLInputElement) && range && root?.contains(range.anchorNode) && root.contains(range.focusNode)) selection = range.toString();
+      if (scopedInput) selection = scopedInput.value.slice(originOffset, scopedInput.selectionEnd);
+      else if (!(focused instanceof HTMLInputElement) && range && root?.contains(range.anchorNode) && root.contains(range.focusNode)) selection = range.toString();
       if (selection && !/[\r\n]/.test(selection) && selection.length <= 512) setQuery(selection);
       setOpen(true); refresh(true);
     }
@@ -78,7 +81,8 @@ export function FindBar(props: { activePane: () => FindPane }) {
   return <div class="find-layer" data-find-ignore>
     <Show when={open()}>
       <section class="find-bar" role="search" aria-label={scopeLabel()}>
-        <input ref={input} type="search" aria-label={scopeLabel()} placeholder={scopeLabel()} value={query()} onInput={event => { setQuery(event.currentTarget.value); refresh(true); }} />
+        <span class="find-scope" aria-hidden="true">{scope() === "editor" ? "File" : "Changes"}</span>
+        <input ref={input} type="search" aria-label={scopeLabel()} placeholder="Find text" value={query()} onInput={event => { setQuery(event.currentTarget.value); refresh(true); }} />
         <span class="find-count" role="status" aria-live="polite">{matches().length ? `${index() + 1} of ${matches().length}` : query() ? "No matches" : ""}</span>
         <button disabled={!matches().length} aria-label="Previous match" title="Previous match (Shift+Enter)" onClick={() => move(-1)}>↑</button>
         <button disabled={!matches().length} aria-label="Next match" title="Next match (Enter)" onClick={() => move(1)}>↓</button>

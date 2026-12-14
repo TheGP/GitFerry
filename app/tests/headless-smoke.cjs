@@ -1586,6 +1586,14 @@ async function exerciseFindInView(page) {
   await page.keyboard.press("Escape");
   assert.ok(await page.$('.editor-input'), "Escape closes Find before the editor");
   assert.equal(await page.$('.find-bar'), null);
+  await page.focus(".editor-open-external");
+  await shortcut(page, "f");
+  await page.locator(".find-bar input").fill("noSuchFunctionAnywhere987");
+  await page.waitForSelector(".find-scope", { visible: true });
+  assert.equal(await page.$eval(".find-scope", label => label.textContent), "File");
+  assert.equal(await page.$eval(".find-count", item => item.textContent), "No matches");
+  await page.keyboard.press("Escape");
+  assert.ok(await page.$eval(".editor-open-external", button => button === document.activeElement), "Closing Find with no match restores the editor toolbar focus");
   await page.locator('.editor-input').fill(text + "unsavedFindMarker();\n");
   await page.keyboard.down("Meta"); await page.keyboard.press("f"); await page.keyboard.up("Meta");
   await page.waitForSelector('.find-bar input');
@@ -1600,6 +1608,7 @@ async function exerciseFindInView(page) {
   await page.locator(".find-bar input").fill("unsavedFindMarker");
   assert.equal(await page.$eval(".find-count", item => item.textContent), "No matches", "Changes Find cannot see unsaved text in the file pane");
   await page.locator(".find-bar input").fill("function findNeedleAlpha");
+  assert.equal(await page.$eval(".find-scope", label => label.textContent), "Changes");
   assert.equal(await page.$eval(".find-count", item => item.textContent), "1 of 1", "Changes Find only counts the diff match");
   await click(page, ".editor-breadcrumbs");
   await shortcut(page, "f");

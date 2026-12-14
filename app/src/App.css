@@ -10,7 +10,9 @@
 body { margin: 0; min-width: 960px; }
 .find-bar { position: fixed; z-index: 250; top: 96px; right: 16px; display: flex; align-items: center; gap: 6px; max-width: calc(100vw - 32px); padding: 6px; border: 1px solid var(--theme-border); border-radius: 5px; background: var(--theme-modal); color: var(--theme-text); box-shadow: 0 5px 18px #0007; }
 .find-bar input { width: 230px; min-width: 100px; padding: 5px 8px; border: 1px solid var(--theme-border); border-radius: 3px; background: var(--theme-details); color: var(--theme-text); outline-color: var(--theme-accent); }
-.find-count { min-width: 75px; color: var(--theme-secondary); font-size: 12px; text-align: center; white-space: nowrap; }
+.find-scope, .find-count { color: var(--theme-secondary); font-size: 12px; white-space: nowrap; }
+.find-scope { font-weight: 600; }
+.find-count { min-width: 75px; text-align: center; }
 .find-bar button { width: 27px; height: 27px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--theme-text); font-size: 18px; }
 .find-bar button:hover { background: var(--theme-hover); }
 .find-bar button:disabled { opacity: .4; cursor: default; }
