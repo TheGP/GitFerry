@@ -9,7 +9,7 @@ export function worktreeGroupKey(repo: WorktreeRepository): string {
 }
 
 // Keep the actual checkout paths in the application store, including its MCP repository identities.
-export function repositoryTabs<T extends WorktreeRepository>(tabs: T[], selectedPath: string | null, remembered: Record<string, string>): T[] {
+export function repositoryTabs<T extends WorktreeRepository>(tabs: T[], selectedPath: string | null, remembered: Record<string, string>): (T & { checkoutPath: string })[] {
   const groups = new Map<string, T[]>();
   for (const tab of tabs) {
     const key = worktreeGroupKey(tab);
@@ -17,7 +17,7 @@ export function repositoryTabs<T extends WorktreeRepository>(tabs: T[], selected
   }
   return [...groups].map(([key, members]) => {
     const representative = members.find(tab => tab.path === selectedPath) ?? members.find(tab => tab.path === remembered[key]) ?? members[0];
-    return { ...representative, path: members[0].path, name: representative.repositoryName || representative.name };
+    return { ...representative, path: members[0].path, checkoutPath: representative.path, name: representative.repositoryName || representative.name };
   });
 }
 

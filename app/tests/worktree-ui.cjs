@@ -11,7 +11,14 @@ const worktrees = [primary, topic, unopened].map((path, index) => ({ path, branc
 worktrees[2].branch = "Detached HEAD";
 worktrees[1].mergedInto = "origin/main";
 let topicStatus = [];
-const snapshot = repo => ({ path: repo, name: repo.split("/").pop(), repositoryName: "app", branch: worktrees.find(tree => tree.path === repo)?.branch ?? "independent", commonGitDir: repo === independent ? `${independent}/.git` : `${primary}/.git`, worktrees: repo === independent ? [{ ...worktrees[0], path: independent, branch: "independent" }] : worktrees, head: "1".repeat(40), status: statusByPath.get(repo) ?? (repo === topic ? topicStatus : []), refs: [], remotes: [], commits: [], hasMore: false });
+let stalePrimaryListing = false;
+let topicDiffGate = null;
+const snapshot = repo => {
+  const tree = worktrees.find(tree => tree.path === repo);
+  const listed = repo === independent ? [{ ...worktrees[0], path: independent, branch: "independent" }]
+    : repo === primary && stalePrimaryListing ? worktrees.filter(tree => tree.path !== topic) : worktrees;
+  return { path: repo, name: repo.split("/").pop(), repositoryName: "app", branch: tree?.branch ?? "independent", commonGitDir: repo === independent ? `${independent}/.git` : `${primary}/.git`, worktrees: listed, head: tree?.head ?? "1".repeat(40), status: statusByPath.get(repo) ?? (repo === topic ? topicStatus : []), refs: [], remotes: [], commits: [], hasMore: false };
+};
 let vite, browser;
 let releaseSnapshots = null;
 const removals = [];
@@ -78,7 +85,17 @@ async function main() {
     if (command === "repo_notes" || command === "repo_read_notes") return { content: "" };
     if (command === "ssh_current_prompt") return null;
     if (command === "repo_read_file") return { content: "original\n" };
-    if (command === "repo_diff") return { text: statusByPath.has(args.path) ? "diff --git a/draft.txt b/draft.txt\n--- a/draft.txt\n+++ b/draft.txt\n@@ -1 +1 @@\n-before\n+original\n" : "", truncated: false };
+    if (command === "repo_diff") {
+      if (args.file === "branch-baseline.txt") {
+        const checkout = worktrees.find(tree => tree.path === args.path);
+        if (args.path === topic && topicDiffGate) {
+          topicDiffGate.started = true;
+          await topicDiffGate.promise;
+        }
+        return { text: `diff --git a/branch-baseline.txt b/branch-baseline.txt\n--- a/branch-baseline.txt\n+++ b/branch-baseline.txt\n@@ -1 +1 @@\n-${checkout.branch} base\n+shared staged content\n`, truncated: false };
+      }
+      return { text: statusByPath.has(args.path) ? "diff --git a/draft.txt b/draft.txt\n--- a/draft.txt\n+++ b/draft.txt\n@@ -1 +1 @@\n-before\n+original\n" : "", truncated: false };
+    }
     return null;
   });
   await page.evaluateOnNewDocument(({ primary, topic, unopened, independent }) => {
@@ -150,6 +167,53 @@ async function main() {
   await page.locator(".repo-tab:first-child .tab-main").click();
   await page.waitForFunction(() => document.querySelector(".worktree-tab.active")?.title === "C:/trees/topic");
   assert.equal(await page.$eval(sectionToggle("branch"), button => button.getAttribute("aria-expanded")), "false");
+
+  stalePrimaryListing = true;
+  const sameStagedFile = [{ path: "branch-baseline.txt", index: "M", worktree: " ", indexRevision: "4".repeat(40) }];
+  statusByPath.set(primary, sameStagedFile);
+  statusByPath.set(topic, sameStagedFile);
+  await page.reload();
+  const waitDiff = text => page.waitForFunction(value => document.querySelector(".details-pane .diff-content")?.textContent.includes(value), {}, text);
+  await waitDiff("topic base");
+  await page.waitForFunction(() => !document.querySelector(".repo-tab.loading"));
+  await page.locator(".repo-tab:nth-child(2) .tab-main").click();
+  await page.waitForFunction(path => localStorage.getItem("gitferry.activeTab") === path, {}, independent);
+  assert.equal(await page.$eval(".repo-tab:first-child .tab-main", tab => tab.title), "app · topic");
+  await page.locator(".repo-tab:first-child .tab-main").click();
+  assert.equal(await page.evaluate(() => localStorage.getItem("gitferry.activeTab")), topic, "A group tab opens the checkout it advertised even if the primary listing is stale");
+  await waitDiff("topic base");
+  await page.locator(`.worktree-tab[title='${primary}']`).click();
+  await waitDiff("main base");
+  stalePrimaryListing = false;
+  await page.keyboard.down("Control"); await page.keyboard.press("r"); await page.keyboard.up("Control");
+  await page.waitForSelector(`.worktree-tab[title='${topic}']`);
+  const topicTree = worktrees.find(tree => tree.path === topic);
+  topicTree.branch = "topic-next";
+  topicTree.head = "2".repeat(40);
+  await page.locator(`.worktree-tab[title='${topic}']`).click();
+  await waitDiff("topic-next base");
+  assert.doesNotMatch(await page.$eval(".details-pane .diff-content", code => code.textContent), /topic base|main base/);
+  await page.locator('.summary-open-tab[aria-label="Open branch-baseline.txt in a tab"]').click();
+  await page.waitForSelector(".diff-heading");
+  await waitDiff("topic-next base");
+  let releaseTopicDiff;
+  topicDiffGate = { started: false, promise: new Promise(resolve => { releaseTopicDiff = resolve; }) };
+  topicTree.branch = "topic-latest";
+  topicTree.head = "3".repeat(40);
+  await page.keyboard.down("Control"); await page.keyboard.press("r"); await page.keyboard.up("Control");
+  await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "topic-latest");
+  assert.doesNotMatch(await page.$eval(".details-pane", pane => pane.textContent), /topic-next base/, "An open staged diff clears when HEAD changes, before the replacement loads");
+  releaseTopicDiff();
+  await waitDiff("topic-latest base");
+  assert.equal(topicDiffGate.started, true);
+  topicDiffGate = null;
+  topicTree.branch = "topic";
+  topicTree.head = "1".repeat(40);
+  statusByPath.delete(primary);
+  statusByPath.delete(topic);
+  await page.locator('.details-tab-close[aria-label="Close branch-baseline.txt"]').click();
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "topic" && !document.querySelector(".repo-tab.loading"));
   for (const kind of ["branch", "remote", "tag", "stash", "submodule"]) await page.locator(sectionToggle(kind)).click();
   showSidebarRefs = false;
   const latest = { ...worktrees[0], path: "C:/trees/aaa-created-later", branch: "newest", createdAt: 400 };

@@ -31,7 +31,7 @@ type Repo = { refsHash?: string; path: string; name: string; branch: string; hea
 type RepoState = { refsHash?: string; branch: string; head: string | null; status: Status[]; operation?: string | null; rebaseEditPause?: boolean };
 type SearchResult = { commits: Commit[]; hasMore: boolean };
 type Details = { hash: string; subject: string; body: string; message?: string; canEditMessage?: boolean; author: string; authorEmail: string; timestamp: number; parents: string[]; files: { path: string; status: string; additions?: number | null; deletions?: number | null }[]; tree?: string; additions?: number | null; deletions?: number | null };
-type Choice = { id?: string; path: string; status: string; target: string; revision?: string; modified?: number; additions?: number | null; deletions?: number | null };
+type Choice = { id?: string; path: string; status: string; target: string; revision?: string; baseRevision?: string | null; modified?: number; additions?: number | null; deletions?: number | null };
 type Diff = { text: string; truncated: boolean };
 type EditableFile = { content: string };
 // A question ssh asked while connecting: target is user@host for a password, the key file for a passphrase.
@@ -453,7 +453,7 @@ function DiffCard(props: { item: Choice; repoPath: string; working: boolean; rec
   onCleanup(() => { loadId++; });
   // A comparison's target moves with its branches; like a new revision, that is a new version of the same file,
   // so the card keeps its diff until the new one arrives.
-  const fileIdentity = () => `${props.ignoreWhitespace}:${props.repoPath}:${isComparisonTarget(props.item.target) ? "compare" : props.item.target}:${props.item.path}`;
+  const fileIdentity = () => JSON.stringify([props.ignoreWhitespace, props.repoPath, isComparisonTarget(props.item.target) ? "compare" : props.item.target, props.item.path, props.item.baseRevision]);
   const loadKey = () => diffLoadKey(props.repoPath, props.item, props.ignoreWhitespace);
   createEffect(() => {
     const identity = fileIdentity(); void props.item.revision;
@@ -463,7 +463,7 @@ function DiffCard(props: { item: Choice; repoPath: string; working: boolean; rec
     const cached = cachedDiff(loadKey());
     if (identity !== fileKey) {
       fileKey = identity;
-      const movedKey = `${props.repoPath}\u0000${props.item.target}\u0000${props.item.path}`;
+      const movedKey = diffLoadKey(props.repoPath, { ...props.item, revision: undefined }, false);
       const moved = !cached && !props.ignoreWhitespace ? movedDiffs.get(movedKey) : undefined;
       movedDiffs.delete(movedKey);
       setValue(cached ?? moved ?? null); setLoadedKey(cached ? loadKey() : "");
@@ -566,8 +566,9 @@ const pendingDiffs = new Map<string, Promise<Diff>>();
 const diffCacheLimit = 20_000_000;
 let diffCacheSize = 0;
 function diffLoadKey(repoPath: string, item: Choice, ignoreWhitespace: boolean): string {
-  return `${ignoreWhitespace}:${repoPath}:${isComparisonTarget(item.target) ? "compare" : item.target}:${item.path}:${item.target}:${item.revision ?? ""}`;
+  return JSON.stringify([ignoreWhitespace, repoPath, item.target, item.path, item.baseRevision, item.revision ?? ""]);
 }
+const diffBaseRevision = (target: string, head: string | null | undefined) => target === "staged" || target === "working" ? head ?? null : undefined;
 function loadCachedDiff(repoPath: string, item: Choice, ignoreWhitespace: boolean): Promise<Diff> {
   if (demoMode) return Promise.resolve(demoDiff(item));
   if (isWorkingTarget(item.target) && !item.revision) return invoke<Diff>("repo_diff", { path: repoPath, target: item.target, file: item.path, ignoreWhitespace, fullContext: false });
@@ -955,6 +956,7 @@ function App() {
   let request = 0;
   // The revision of the file whose diff the file tab shows; a refresh reloads it only when this changes.
   let shownDiffRevision = "";
+  let fileDiffBaseRevision: Choice["baseRevision"];
   // The request id of the file tab's diff load in flight, 0 when none.
   let loadingFileDiff = 0;
   let fileInfoRequest = 0;
@@ -1039,14 +1041,6 @@ function App() {
     if (view?.scrollTop) requestAnimationFrame(() => { if (activePath() === path && commitScroll) { commitScroll.scrollTop = view.scrollTop; setScrollTop(commitScroll.scrollTop); } });
     saveTabs();
   }
-  function activateRepository(path: string) {
-    const item = tabs().find(tab => tab.path === path);
-    if (!item) return;
-    const key = worktreeGroupKey(item);
-    const remembered = worktreeSelection()[key];
-    const target = availableWorktrees(item, tabs()).find(tree => repositoryKey(tree.path) === repositoryKey(remembered ?? ""))?.path ?? item.path;
-    void activateWorktree(target);
-  }
   async function activateWorktree(path: string) {
     const opened = tabs().find(tab => repositoryKey(tab.path) === repositoryKey(path));
     if (opened) activateTab(opened.path);
@@ -1077,12 +1071,13 @@ function App() {
   // updates that one card in place instead of remounting it.
   const [workingStore, setWorkingStore] = createStore<Choice[]>([]);
   createComputed(() => {
+    const checkout = repo();
     const choice = (path: string, status: string, target: string, revision?: string, worktreeRevision?: string): Choice => {
       // worktreeRevision is "<mtime ns>:<size>"; keep the mtime in milliseconds for the recently-modified marker.
       const nanos = Number(worktreeRevision?.split(":")[0]);
-      return { id: `${target}:${path}`, path, status, target, revision, modified: nanos ? Math.floor(nanos / 1e6) : undefined };
+      return { id: `${target}:${path}`, path, status, target, revision, baseRevision: diffBaseRevision(target, checkout?.head), modified: nanos ? Math.floor(nanos / 1e6) : undefined };
     };
-    const next = (repo()?.status ?? []).flatMap(item => {
+    const next = (checkout?.status ?? []).flatMap(item => {
       if (item.index === "?" && item.worktree === "?") return [choice(item.path, "U", "untracked", item.worktreeRevision, item.worktreeRevision)];
       if (item.index === "U" || item.worktree === "U" || ["AA", "DD"].includes(item.index + item.worktree)) return [choice(item.path, "U", "working", `${item.indexRevision ?? ""}:${item.worktreeRevision ?? ""}`, item.worktreeRevision)];
       const files: Choice[] = [];
@@ -1121,7 +1116,7 @@ function App() {
   });
   const stagedFiles = createMemo(() => files().filter(item => item.target === "staged"));
   const moveScanKey = createMemo(() => JSON.stringify([selected() === "working" ? activePath() : null,
-    stagedFiles().filter(item => /\.[cm]?[jt]sx?$/i.test(item.path)).map(item => ({ path: item.path, target: item.target, status: item.status, revision: item.revision }))]));
+    stagedFiles().filter(item => /\.[cm]?[jt]sx?$/i.test(item.path)).map(item => ({ path: item.path, target: item.target, status: item.status, revision: item.revision, baseRevision: item.baseRevision }))]));
   const [moveScan, setMoveScan] = createSignal<{ key: string; moves: CodeMove[] } | null>(null);
   const codeMoves = () => moveScan()?.key === moveScanKey() ? moveScan()!.moves : [];
   createEffect(on(moveScanKey, key => {
@@ -1387,8 +1382,8 @@ function App() {
         const overlap = item.commits.findIndex(commit => commit.hash === update.commits[update.commits.length - 1]?.hash);
         return mergeRepo(item, { ...update, commits: overlap >= 0 ? [...update.commits, ...item.commits.slice(overlap + 1)] : update.commits });
       })));
-      await reconcileWorktrees(update);
       refreshWorkingDiff(path);
+      await reconcileWorktrees(update);
       if (activePath() === path) setError("");
       return true;
     } catch (cause) {
@@ -1481,6 +1476,7 @@ function App() {
     try {
       const update = await invoke<Repo>("repo_snapshot", { path: current.path, offset: current.commits.length });
       setTabs(tabs => tabs.map(item => item.path === current.path ? { ...update, commits: [...item.commits, ...update.commits] } : item));
+      refreshWorkingDiff(current.path);
     } catch (cause) { if (activePath() === current.path) setError(String(cause), "Loading history"); }
     finally { setBusy(false); }
   }
@@ -1772,15 +1768,22 @@ function App() {
     const item = choice();
     if (activePath() !== path || selected() !== "working" || !item || item.target === "tracked") return;
     const fresh = workingFiles().find(file => file.target === item.target && file.path === item.path);
-    if (!fresh || (fresh.revision ?? "") !== shownDiffRevision) void reloadFileDiff();
+    const baseRevision = diffBaseRevision(item.target, repo()?.head);
+    if (baseRevision !== fileDiffBaseRevision) {
+      // The same staged content can produce a different patch against a new HEAD.
+      const next = fresh ?? { ...item, baseRevision, revision: undefined };
+      batch(() => { setChoice(next); setDiff(null); });
+      void loadFileDiff(path, next, setDiff);
+    } else if (!fresh || (fresh.revision ?? "") !== shownDiffRevision) void reloadFileDiff();
   }
   // A newer request (another file, commit or reload) makes an older result stale.
   async function loadFileDiff(path: string, item: Choice, show: (result: Diff) => void) {
     const revision = item.revision ?? "";
+    const baseRevision = fileDiffBaseRevision = diffBaseRevision(item.target, repo()?.head);
     const id = loadingFileDiff = ++request;
     try {
-      const result = item.target === "staged" && item.revision && !fullFile() ? await loadCachedDiff(path, item, ignoreWhitespace()) : demoMode ? demoDiff(item) : await invoke<Diff>("repo_diff", { path, target: item.target, file: item.path, ignoreWhitespace: ignoreWhitespace(), fullContext: fullFile() });
-      if (id === request) { shownDiffRevision = revision; show(result); }
+      const result = item.target === "staged" && item.revision && !fullFile() ? await loadCachedDiff(path, { ...item, baseRevision }, ignoreWhitespace()) : demoMode ? demoDiff(item) : await invoke<Diff>("repo_diff", { path, target: item.target, file: item.path, ignoreWhitespace: ignoreWhitespace(), fullContext: fullFile() });
+      if (id === request && activePath() === path && baseRevision === diffBaseRevision(item.target, repo()?.head)) { shownDiffRevision = revision; show(result); }
     } catch (cause) { if (id === request && activePath() === path) setError(String(cause), `Changes in ${item.path}`); }
     finally { if (loadingFileDiff === id) loadingFileDiff = 0; }
   }
@@ -1947,15 +1950,17 @@ function App() {
     if (!current) return;
     for (const entry of current.status) {
       if (!targets.has(entry.path) || ignoreWhitespace()) continue;
-      const revision = `${entry.indexRevision ?? ""}:${entry.worktreeRevision ?? ""}`;
       // Hand the loaded diff to the card the file is moving to, when the change moves whole.
       if (kind === "stage_file" && entry.index === " " && entry.worktree !== "?") {
-        const diff = cachedDiff(`false:${path}:working:${entry.path}:${revision}`);
-        if (diff) movedDiffs.set(`${path}\u0000staged\u0000${entry.path}`, diff);
+        const file = { path: entry.path, status: entry.worktree, target: "working", baseRevision: current.head };
+        const revision = `${entry.indexRevision ?? ""}:${entry.worktreeRevision ?? ""}`;
+        const diff = cachedDiff(diffLoadKey(path, { ...file, revision }, false));
+        if (diff) movedDiffs.set(diffLoadKey(path, { ...file, target: "staged" }, false), diff);
       }
       if (kind === "unstage_file" && entry.worktree === " " && entry.index !== "A") {
-        const diff = cachedDiff(`false:${path}:staged:${entry.path}:${entry.indexRevision ?? ""}`);
-        if (diff) movedDiffs.set(`${path}\u0000working\u0000${entry.path}`, diff);
+        const file = { path: entry.path, status: entry.index, target: "staged", baseRevision: current.head };
+        const diff = cachedDiff(diffLoadKey(path, { ...file, revision: entry.indexRevision }, false));
+        if (diff) movedDiffs.set(diffLoadKey(path, { ...file, target: "working" }, false), diff);
       }
     }
     const next = current.status.flatMap(entry => {
@@ -2499,7 +2504,7 @@ function App() {
         cacheDiff(diffLoadKey(path, item, false), value);
         setSummaryDiffs(previous => ({ ...previous, [summaryKey(item)]: true }));
         setChoice(null); setParkedFile(item); setDiff(null);
-      } else { setChoice(item); setParkedFile(null); setDiff(value); shownDiffRevision = item.revision ?? ""; }
+      } else { setChoice(item); setParkedFile(null); setDiff(value); shownDiffRevision = item.revision ?? ""; fileDiffBaseRevision = diffBaseRevision(item.target, current.head); }
       await refreshHunkNotes(path);
       for (let attempt = 0; attempt < 90; attempt++) {
         await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
@@ -2621,6 +2626,7 @@ function App() {
       // The exact diff validated above is the diff rendered below; no second read can shift its lines.
       setChoice(item); setParkedFile(null); setDiff(value); resetFileInfo(); setFileView("diff");
       shownDiffRevision = item.revision ?? "";
+      fileDiffBaseRevision = diffBaseRevision(item.target, current.head);
       // Keep evidence in other files, but replace this file's ranges. Bound temporary diff storage.
       setMcpHighlights(marks => [...marks.filter(mark => mark.repo !== path || mark.target !== target || mark.file !== a.file),
         ...(selectedRows.size ? [{ repo: path, target, file: a.file!, text: value.text, rows: selectedRows }] : [])].slice(-100));
@@ -3172,10 +3178,10 @@ function App() {
     <header class="tabbar">
       <div class={`tab-strip ${tabDrag()?.kind === "repository" ? "reordering" : ""}`} ref={tabStrip} onScroll={updateTabScroll} onWheel={event => { if (tabOverflow() && Math.abs(event.deltaY) > Math.abs(event.deltaX)) { event.preventDefault(); tabStrip.scrollLeft += event.deltaY; } }}>
       <For each={groupedTabs()}>{(item, index) => <div style={{ transform: tabShift(item.path, index()) }} class={`repo-tab ${repositoryActive(item) ? "active" : ""} ${item.loading ? "loading" : ""} ${item.loadError ? "unavailable" : ""} ${tabDrag()?.kind === "repository" && tabDrag()?.path === item.path ? `dragging ${tabDrag()!.settling ? "settling" : ""}` : ""}`} onPointerDown={event => startTabDrag(item.path, event)}>
-        <button class="tab-main" title={`${item.name} · ${item.branch}`} onClick={() => { if (!suppressTabClick) activateRepository(item.path); }}><span class="tab-name">{item.name}</span><Show when={tabBranchVisibility().get(item.path)}><span class="tab-branch">{item.branch}</span></Show></button>
+        <button class="tab-main" title={`${item.name} · ${item.branch}`} onClick={() => { if (!suppressTabClick) void activateWorktree(item.checkoutPath); }}><span class="tab-name">{item.name}</span><Show when={tabBranchVisibility().get(item.path)}><span class="tab-branch">{item.branch}</span></Show></button>
         <button class="tab-close" aria-label={`Close ${tabDisplayName(item)}`} onClick={() => closeRepository(item.path)}><Icon name="close" /></button>
       </div>}</For>
-      </div><div class="tab-navigation"><Show when={tabOverflow()}><button class="tab-scroll-button" title="Scroll tabs left" aria-label="Scroll tabs left" disabled={!canScrollTabsLeft()} onClick={() => tabStrip.scrollBy({ left: -Math.max(180, tabStrip.clientWidth * .7), behavior: "smooth" })}><Icon name="left" /></button><button class="tab-scroll-button" title="Scroll tabs right" aria-label="Scroll tabs right" disabled={!canScrollTabsRight()} onClick={() => tabStrip.scrollBy({ left: Math.max(180, tabStrip.clientWidth * .7), behavior: "smooth" })}><Icon name="right" /></button><button class="tab-list-button" title="List open repositories" aria-label="List open repositories" aria-expanded={tabListOpen()} onClick={() => setTabListOpen(!tabListOpen())}><Icon name="down" /></button></Show><button class="tab-add" title="Open repository" aria-label="Open repository" onClick={() => setShowOpen(true)}><Icon name="plus" /></button><Show when={tabListOpen()}><div class="tab-list-menu" ref={fitPopupHeight}><For each={groupedTabs()}>{item => <button class={repositoryActive(item) ? "active" : ""} title={item.path} onClick={() => activateRepository(item.path)}><strong>{item.name}</strong><span>{item.branch}</span></button>}</For></div></Show></div>
+      </div><div class="tab-navigation"><Show when={tabOverflow()}><button class="tab-scroll-button" title="Scroll tabs left" aria-label="Scroll tabs left" disabled={!canScrollTabsLeft()} onClick={() => tabStrip.scrollBy({ left: -Math.max(180, tabStrip.clientWidth * .7), behavior: "smooth" })}><Icon name="left" /></button><button class="tab-scroll-button" title="Scroll tabs right" aria-label="Scroll tabs right" disabled={!canScrollTabsRight()} onClick={() => tabStrip.scrollBy({ left: Math.max(180, tabStrip.clientWidth * .7), behavior: "smooth" })}><Icon name="right" /></button><button class="tab-list-button" title="List open repositories" aria-label="List open repositories" aria-expanded={tabListOpen()} onClick={() => setTabListOpen(!tabListOpen())}><Icon name="down" /></button></Show><button class="tab-add" title="Open repository" aria-label="Open repository" onClick={() => setShowOpen(true)}><Icon name="plus" /></button><Show when={tabListOpen()}><div class="tab-list-menu" ref={fitPopupHeight}><For each={groupedTabs()}>{item => <button class={repositoryActive(item) ? "active" : ""} title={item.path} onClick={() => void activateWorktree(item.checkoutPath)}><strong>{item.name}</strong><span>{item.branch}</span></button>}</For></div></Show></div>
       <button class="settings-button" title="Settings" aria-label="Settings" onClick={() => setShowSettings(true)}><Icon name="settings" /></button>
     </header>
     <Show when={selectedWorktrees().length > 1}><nav ref={worktreeStrip} class={`worktree-tabbar ${tabDrag()?.kind === "worktree" ? "reordering" : ""}`} aria-label="Repository worktrees"><For each={selectedWorktrees()}>{(item, index) => {
