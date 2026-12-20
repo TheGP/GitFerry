@@ -1920,6 +1920,10 @@ pub fn diff_with_context(
             "--",
             &literal_file,
         ])?,
+        pinned if pinned.strip_prefix("staged:").is_some_and(valid_hash) => run_diff(&[
+            "diff", "--cached", "--no-ext-diff", "--no-color",
+            &pinned["staged:".len()..], "--", &literal_file,
+        ])?,
         "staged-file" => {
             // Comparing the index to the empty tree returns an entire file, without writing objects
             // or modifying the index. hash-object chooses the repository's SHA-1/SHA-256 format.
@@ -2236,6 +2240,15 @@ pub fn action_with_progress(
 ) -> Result<String, String> {
     let root = repo_root(path)?;
     let output = match action {
+        RepoAction::AddWorktree { path, branch } => {
+            if !Path::new(&path).is_absolute() {
+                return Err("Enter an absolute path for the new worktree folder".into());
+            }
+            validate_branch(&root, &branch)?;
+            git(&root, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+                .map_err(|_| format!("Local branch {branch} does not exist"))?;
+            git(&root, &["worktree", "add", "--no-guess-remote", "--", &path, &branch])?
+        }
         RepoAction::ForgetWorktree { path, expected_head, branch, confirmed } =>
             return forget_worktree(&root, &path, expected_head.as_deref(), &branch, confirmed),
         RepoAction::RemoveWorktree { path, expected_head, branch, confirmed } =>

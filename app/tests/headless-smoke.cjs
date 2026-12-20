@@ -1765,7 +1765,7 @@ async function bridge(command, args) {
     diffRequests++;
   }
   const heldSearch = command === "repo_search" && args.offset > 0 && searchGate && args.query === searchGate.query ? searchGate : null;
-  const heldDiff = command === "repo_diff" && diffGate && args.path === diffGate.path && args.file === diffGate.file && args.target === "staged" ? diffGate : null;
+  const heldDiff = command === "repo_diff" && diffGate && args.path === diffGate.path && args.file === diffGate.file && /^staged(?::|$)/.test(args.target) ? diffGate : null;
   if (heldSearch) { heldSearch.started = true; await heldSearch.promise; }
   if (command === "repo_save_file" && saveGate) {
     const gate = saveGate;

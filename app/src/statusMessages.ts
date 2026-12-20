@@ -1,4 +1,5 @@
 const actionMessages = {
+  add_worktree: ["Create worktree", "Creating worktree…", "Worktree created"],
   remove_worktree: ["Remove worktree", "Removing worktree…", "Worktree removed"],
   forget_worktree: ["Forget stale worktree", "Removing stale worktree registration…", "Stale worktree registration removed"],
   fetch: ["Fetch", "Fetching…", "Fetch complete"],

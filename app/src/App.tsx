@@ -31,7 +31,7 @@ type Repo = { refsHash?: string; path: string; name: string; branch: string; hea
 type RepoState = { refsHash?: string; branch: string; head: string | null; status: Status[]; operation?: string | null; rebaseEditPause?: boolean };
 type SearchResult = { commits: Commit[]; hasMore: boolean };
 type Details = { hash: string; subject: string; body: string; message?: string; canEditMessage?: boolean; author: string; authorEmail: string; timestamp: number; parents: string[]; files: { path: string; status: string; additions?: number | null; deletions?: number | null }[]; tree?: string; additions?: number | null; deletions?: number | null };
-type Choice = { id?: string; path: string; status: string; target: string; revision?: string; baseRevision?: string | null; modified?: number; additions?: number | null; deletions?: number | null };
+type Choice = { id?: string; path: string; status: string; target: string; revision?: string; baseRevision?: string | null; branch?: string; modified?: number; additions?: number | null; deletions?: number | null };
 type Diff = { text: string; truncated: boolean };
 type EditableFile = { content: string };
 // A question ssh asked while connecting: target is user@host for a password, the key file for a passphrase.
@@ -47,7 +47,7 @@ type BlameResult = { lines: BlameLine[]; hasMore: boolean };
 type RebaseCommit = { hash: string; subject: string; message: string };
 type RebaseStep = RebaseCommit & { action: "pick" | "reword" | "edit" | "squash" | "fixup" | "drop"; editedMessage?: string };
 type RefNode = { label: string; path: string; ref?: Ref; children: RefNode[]; count: number; containsHead: boolean };
-type Operation = { kind: "remove_worktree" | "forget_worktree"; value: { path: string; expected_head: string | null; branch: string; confirmed: boolean } } | { kind: "reword_commit"; value: { hash: string; message: string; branch: string; expected_head: string } } | { kind: "stage_all" | "fetch" | "pull" | "pull_merge" | "pull_rebase" | "push" | "force_push_with_lease" | "abort_operation" | "continue_operation" | "amend_no_edit" } | { kind: "stage_file" | "unstage_file" | "discard_file"; value: { path: string } } | { kind: "stage_files" | "unstage_files" | "discard_files" | "delete_untracked"; value: { paths: string[] } } | { kind: "stage_hunk"; value: { path: string; index: number; reverse: boolean; diff: string } } | { kind: "discard_hunk"; value: { path: string; index: number; diff: string } } | { kind: "stage_lines" | "unstage_lines" | "discard_lines"; value: { path: string; lines: number[]; diff: string } } | { kind: "commit"; value: { message: string; amend: boolean } } | { kind: "pull_branch" | "checkout" | "create_branch" | "delete_branch" | "force_delete_branch" | "merge" | "rebase"; value: { branch: string } } | { kind: "track_remote_branch" | "push_branch" | "delete_remote_branch"; value: { remote: string; branch: string } } | { kind: "rename_branch"; value: { branch: string; new_name: string } } | { kind: "interactive_rebase"; value: { branch: string; onto: string; steps: { hash: string; action: RebaseStep["action"]; message?: string }[] } } | { kind: "stash"; value: { message: string } } | { kind: "apply_stash" | "pop_stash" | "cherry_pick" | "revert" | "detach"; value: { hash: string } } | { kind: "reset"; value: { hash: string; mode: "soft" | "mixed" | "hard" } } | { kind: "create_tag"; value: { name: string; hash: string } } | { kind: "delete_tag"; value: { name: string } } | { kind: "push_tag" | "delete_remote_tag"; value: { remote: string; name: string } } | { kind: "resolve_file"; value: { path: string; side: "ours" | "theirs" } };
+type Operation = { kind: "add_worktree"; value: { path: string; branch: string } } | { kind: "remove_worktree" | "forget_worktree"; value: { path: string; expected_head: string | null; branch: string; confirmed: boolean } } | { kind: "reword_commit"; value: { hash: string; message: string; branch: string; expected_head: string } } | { kind: "stage_all" | "fetch" | "pull" | "pull_merge" | "pull_rebase" | "push" | "force_push_with_lease" | "abort_operation" | "continue_operation" | "amend_no_edit" } | { kind: "stage_file" | "unstage_file" | "discard_file"; value: { path: string } } | { kind: "stage_files" | "unstage_files" | "discard_files" | "delete_untracked"; value: { paths: string[] } } | { kind: "stage_hunk"; value: { path: string; index: number; reverse: boolean; diff: string } } | { kind: "discard_hunk"; value: { path: string; index: number; diff: string } } | { kind: "stage_lines" | "unstage_lines" | "discard_lines"; value: { path: string; lines: number[]; diff: string } } | { kind: "commit"; value: { message: string; amend: boolean } } | { kind: "pull_branch" | "checkout" | "create_branch" | "delete_branch" | "force_delete_branch" | "merge" | "rebase"; value: { branch: string } } | { kind: "track_remote_branch" | "push_branch" | "delete_remote_branch"; value: { remote: string; branch: string } } | { kind: "rename_branch"; value: { branch: string; new_name: string } } | { kind: "interactive_rebase"; value: { branch: string; onto: string; steps: { hash: string; action: RebaseStep["action"]; message?: string }[] } } | { kind: "stash"; value: { message: string } } | { kind: "apply_stash" | "pop_stash" | "cherry_pick" | "revert" | "detach"; value: { hash: string } } | { kind: "reset"; value: { hash: string; mode: "soft" | "mixed" | "hard" } } | { kind: "create_tag"; value: { name: string; hash: string } } | { kind: "delete_tag"; value: { name: string } } | { kind: "push_tag" | "delete_remote_tag"; value: { remote: string; name: string } } | { kind: "resolve_file"; value: { path: string; side: "ours" | "theirs" } };
 type ActionDialogField = { key: string; label: string; value: string; options?: string[]; placeholder?: string; required?: boolean; multiline?: boolean };
 type ActionDialog = { title: string; description?: string; submitLabel: string; danger?: boolean; fields: ActionDialogField[]; onSubmit: (values: Record<string, string>) => void };
 const recentKey = "gitferry.recent";
@@ -453,7 +453,7 @@ function DiffCard(props: { item: Choice; repoPath: string; working: boolean; rec
   onCleanup(() => { loadId++; });
   // A comparison's target moves with its branches; like a new revision, that is a new version of the same file,
   // so the card keeps its diff until the new one arrives.
-  const fileIdentity = () => JSON.stringify([props.ignoreWhitespace, props.repoPath, isComparisonTarget(props.item.target) ? "compare" : props.item.target, props.item.path, props.item.baseRevision]);
+  const fileIdentity = () => JSON.stringify([props.ignoreWhitespace, props.repoPath, isComparisonTarget(props.item.target) ? "compare" : props.item.target, props.item.path, props.item.branch]);
   const loadKey = () => diffLoadKey(props.repoPath, props.item, props.ignoreWhitespace);
   createEffect(() => {
     const identity = fileIdentity(); void props.item.revision;
@@ -477,7 +477,6 @@ function DiffCard(props: { item: Choice; repoPath: string; working: boolean; rec
       const key = loadKey();
       const result = loadCachedDiff(props.repoPath, props.item, props.ignoreWhitespace);
       void result.then(diff => {
-        if (!demoMode) cacheDiff(key, diff);
         if (id !== loadId) return;
         const previous = value();
         if (!previous && props.keyboardSelected) setValue(diff);
@@ -500,7 +499,7 @@ function DiffCard(props: { item: Choice; repoPath: string; working: boolean; rec
       <Show when={props.item.target === "working" && props.item.status !== "U"}><ConfirmButton class="row-action" disabled={props.actionBusy} onConfirm={() => props.onAction({ kind: "discard_file", value: { path: props.item.path } })}>Discard</ConfirmButton></Show>
       <Show when={props.item.target === "staged"} fallback={<button class="row-action stage" disabled={props.actionBusy} onClick={() => props.onAction({ kind: "stage_file", value: { path: props.item.path } })}>{props.item.target === "working" && props.item.status === "U" ? "Mark resolved" : "Stage"}</button>}><button class="row-action stage" disabled={props.actionBusy} onClick={() => props.onAction({ kind: "unstage_file", value: { path: props.item.path } })}>Unstage</button></Show>
     </span></Show><Show when={aiRows()?.size}><button title="Clear AI highlights" onClick={props.onClearHighlight}>Clear AI highlights</button></Show><button class="summary-open-tab" title={`Open ${props.item.path} in a tab`} aria-label={`Open ${props.item.path} in a tab`} onClick={props.onOpenTab}><Icon name="external" /></button><button class="open-editor-button" title={`Open ${props.item.path} in editor`} aria-label={`Open ${props.item.path} in editor`} onClick={() => props.onOpenEditor(value())}><Icon name="code" /></button></div>
-    <Show when={props.expanded}><Show when={props.item.target === "working" && props.item.status === "U"}><div class="diff-filter-note">Conflicted file. Edit the file or choose a side in the conflict panel, then mark it resolved.</div></Show><Show when={value()} fallback={<div class="empty-note">{loadError() ? describeError(loadError()).summary : "Loading diff…"}</div>}>{current => <DiffText value={current()} item={props.item} scrollRoot={props.scrollRoot} working={props.working} ignoreWhitespace={props.ignoreWhitespace} actionBusy={props.actionBusy || loading()} repoPath={props.repoPath} aiRows={aiRows()} moves={props.moves} onMove={props.onMove} onOpenEditor={props.onOpenEditorLine} onAction={(operation, confirmation) => props.onAction(operation, confirmation)} />}</Show></Show>
+    <Show when={props.expanded}><Show when={props.item.target === "working" && props.item.status === "U"}><div class="diff-filter-note">Conflicted file. Edit the file or choose a side in the conflict panel, then mark it resolved.</div></Show><Show when={value()} fallback={<div class="empty-note">{loadError() ? describeError(loadError()).summary : "Loading diff…"}</div>}>{current => <DiffText value={current()} item={props.item} scrollRoot={props.scrollRoot} working={props.working} ignoreWhitespace={props.ignoreWhitespace} actionBusy={props.actionBusy || loading() || props.working && loadedKey() !== loadKey()} repoPath={props.repoPath} aiRows={aiRows()} moves={props.moves} onMove={props.onMove} onOpenEditor={props.onOpenEditorLine} onAction={(operation, confirmation) => props.onAction(operation, confirmation)} />}</Show></Show>
   </div>;
 }
 
@@ -569,14 +568,21 @@ function diffLoadKey(repoPath: string, item: Choice, ignoreWhitespace: boolean):
   return JSON.stringify([ignoreWhitespace, repoPath, item.target, item.path, item.baseRevision, item.revision ?? ""]);
 }
 const diffBaseRevision = (target: string, head: string | null | undefined) => target === "staged" || target === "working" ? head ?? null : undefined;
+function readDiff(path: string, item: Pick<Choice, "path" | "target" | "baseRevision">, ignoreWhitespace: boolean, fullContext = false) {
+  // An unborn branch compares the index to the empty tree.
+  const target = item.target === "staged" && item.baseRevision !== undefined
+    ? item.baseRevision === null ? "staged-file" : `staged:${item.baseRevision}`
+    : item.target;
+  return invoke<Diff>("repo_diff", { path, target, file: item.path, ignoreWhitespace, fullContext });
+}
 function loadCachedDiff(repoPath: string, item: Choice, ignoreWhitespace: boolean): Promise<Diff> {
   if (demoMode) return Promise.resolve(demoDiff(item));
-  if (isWorkingTarget(item.target) && !item.revision) return invoke<Diff>("repo_diff", { path: repoPath, target: item.target, file: item.path, ignoreWhitespace, fullContext: false });
+  if (isWorkingTarget(item.target) && !item.revision) return readDiff(repoPath, item, ignoreWhitespace);
   const key = diffLoadKey(repoPath, item, ignoreWhitespace), cached = cachedDiff(key);
   if (cached) return Promise.resolve(cached);
   const pending = pendingDiffs.get(key);
   if (pending) return pending;
-  const result = invoke<Diff>("repo_diff", { path: repoPath, target: item.target, file: item.path, ignoreWhitespace, fullContext: false })
+  const result = readDiff(repoPath, item, ignoreWhitespace)
     .then(value => { cacheDiff(key, value); return value; }).finally(() => pendingDiffs.delete(key));
   pendingDiffs.set(key, result);
   return result;
@@ -956,7 +962,9 @@ function App() {
   let request = 0;
   // The revision of the file whose diff the file tab shows; a refresh reloads it only when this changes.
   let shownDiffRevision = "";
-  let fileDiffBaseRevision: Choice["baseRevision"];
+  let loadingDiffBaseRevision: Choice["baseRevision"];
+  let fileDiffBranch: string | undefined;
+  const [shownDiffBaseRevision, setShownDiffBaseRevision] = createSignal<Choice["baseRevision"]>();
   // The request id of the file tab's diff load in flight, 0 when none.
   let loadingFileDiff = 0;
   let fileInfoRequest = 0;
@@ -1075,7 +1083,7 @@ function App() {
     const choice = (path: string, status: string, target: string, revision?: string, worktreeRevision?: string): Choice => {
       // worktreeRevision is "<mtime ns>:<size>"; keep the mtime in milliseconds for the recently-modified marker.
       const nanos = Number(worktreeRevision?.split(":")[0]);
-      return { id: `${target}:${path}`, path, status, target, revision, baseRevision: diffBaseRevision(target, checkout?.head), modified: nanos ? Math.floor(nanos / 1e6) : undefined };
+      return { id: `${target}:${path}`, path, status, target, revision, baseRevision: diffBaseRevision(target, checkout?.head), branch: checkout?.branch, modified: nanos ? Math.floor(nanos / 1e6) : undefined };
     };
     const next = (checkout?.status ?? []).flatMap(item => {
       if (item.index === "?" && item.worktree === "?") return [choice(item.path, "U", "untracked", item.worktreeRevision, item.worktreeRevision)];
@@ -1334,11 +1342,12 @@ function App() {
       ? { ...item, branch: "Loading…", loading: true, loadError: undefined } : item));
     void restoreRepo(path);
   }
-  async function openRepo(path: string) {
+  async function openRepo(path: string, expectedActive?: string) {
     if (!path.trim()) return;
     setBusy(true); setLoadingStatus("Opening repository…"); setError(""); setNotice("");
     try {
       const result = await invoke<Repo>("repo_snapshot", { path: path.trim(), offset: 0 });
+      if (expectedActive !== undefined && activePath() !== expectedActive) return;
       batch(() => {
         setTabs(current => current.some(item => repositoryKey(item.path) === repositoryKey(result.path)) ? current.map(item => repositoryKey(item.path) === repositoryKey(result.path) ? result : item) : [...current, result]);
         setActivePath(result.path); setScrollTop(0); setSearchQuery(""); setSearchInput(""); setSearchOpen(false);
@@ -1382,9 +1391,9 @@ function App() {
         const overlap = item.commits.findIndex(commit => commit.hash === update.commits[update.commits.length - 1]?.hash);
         return mergeRepo(item, { ...update, commits: overlap >= 0 ? [...update.commits, ...item.commits.slice(overlap + 1)] : update.commits });
       })));
+      if (activePath() === path) setError("");
       refreshWorkingDiff(path);
       await reconcileWorktrees(update);
-      if (activePath() === path) setError("");
       return true;
     } catch (cause) {
       if (!await recoverMissingWorktree(path, cause) && activePath() === path) setError(String(cause), "Refreshing repository");
@@ -1758,7 +1767,7 @@ function App() {
   async function reloadFileDiff() {
     const path = activePath(), item = choice();
     // A first load still in flight shows the diff itself and reveals or restores its position; a failed one is retried.
-    if (!path || !item || (!diff() && loadingFileDiff === request)) return;
+    if (!path || !item || (!diff() && loadingFileDiff === request && loadingDiffBaseRevision === diffBaseRevision(item.target, repo()?.head))) return;
     await loadFileDiff(path, item, result => {
       const previous = diff();
       if (choice() === item && (!previous || previous.text !== result.text || previous.truncated !== result.truncated)) preserveDiffScroll(detailsScroll, () => setDiff(result));
@@ -1769,23 +1778,43 @@ function App() {
     if (activePath() !== path || selected() !== "working" || !item || item.target === "tracked") return;
     const fresh = workingFiles().find(file => file.target === item.target && file.path === item.path);
     const baseRevision = diffBaseRevision(item.target, repo()?.head);
-    if (baseRevision !== fileDiffBaseRevision) {
-      // The same staged content can produce a different patch against a new HEAD.
+    const branchChanged = fileDiffBranch !== repo()?.branch;
+    fileDiffBranch = repo()?.branch;
+    if (baseRevision !== loadingDiffBaseRevision) {
       const next = fresh ?? { ...item, baseRevision, revision: undefined };
-      batch(() => { setChoice(next); setDiff(null); });
-      void loadFileDiff(path, next, setDiff);
-    } else if (!fresh || (fresh.revision ?? "") !== shownDiffRevision) void reloadFileDiff();
+      batch(() => {
+        setChoice(next);
+        if (branchChanged) setDiff(null);
+      });
+    }
+    if (!diff() || baseRevision !== shownDiffBaseRevision() || !fresh || (fresh.revision ?? "") !== shownDiffRevision) {
+      void reloadFileDiff();
+    }
   }
   // A newer request (another file, commit or reload) makes an older result stale.
   async function loadFileDiff(path: string, item: Choice, show: (result: Diff) => void) {
     const revision = item.revision ?? "";
-    const baseRevision = fileDiffBaseRevision = diffBaseRevision(item.target, repo()?.head);
+    const baseRevision = loadingDiffBaseRevision = diffBaseRevision(item.target, repo()?.head);
+    fileDiffBranch = repo()?.branch;
     const id = loadingFileDiff = ++request;
     try {
-      const result = item.target === "staged" && item.revision && !fullFile() ? await loadCachedDiff(path, { ...item, baseRevision }, ignoreWhitespace()) : demoMode ? demoDiff(item) : await invoke<Diff>("repo_diff", { path, target: item.target, file: item.path, ignoreWhitespace: ignoreWhitespace(), fullContext: fullFile() });
-      if (id === request && activePath() === path && baseRevision === diffBaseRevision(item.target, repo()?.head)) { shownDiffRevision = revision; show(result); }
+      const pinned = { ...item, baseRevision };
+      const result = item.target === "staged" && item.revision && !fullFile() ? await loadCachedDiff(path, pinned, ignoreWhitespace()) : demoMode ? demoDiff(item) : await readDiff(path, pinned, ignoreWhitespace(), fullFile());
+      if (id === request && activePath() === path && baseRevision === diffBaseRevision(item.target, repo()?.head)) {
+        shownDiffRevision = revision;
+        batch(() => { setShownDiffBaseRevision(baseRevision); show(result); });
+      }
     } catch (cause) { if (id === request && activePath() === path) setError(String(cause), `Changes in ${item.path}`); }
     finally { if (loadingFileDiff === id) loadingFileDiff = 0; }
+  }
+  function showRevealedDiff(item: Choice, value: Diff, current: Repo) {
+    fileDiffBranch = current.branch;
+    loadingDiffBaseRevision = diffBaseRevision(item.target, current.head);
+    shownDiffRevision = item.revision ?? "";
+    batch(() => {
+      setChoice(item); setParkedFile(null); setDiff(value);
+      setShownDiffBaseRevision(loadingDiffBaseRevision);
+    });
   }
   async function jumpToMovedCode(location: MoveLocation) {
     if (actionBusy() || removingWorktree()) return;
@@ -2033,6 +2062,12 @@ function App() {
       }
       const output = await invoke<string>("repo_action", { path, operation, cancelToken: token });
       setNotice(`${completedNotice(status.completed)}${output.trim() ? `\n\n${output.trim()}` : ""}`);
+      if (operation.kind === "add_worktree") {
+        setRefMenu(null); setBranchMenu(false);
+        await refresh(path);
+        if (activePath() === path) await openRepo(operation.value.path, path);
+        return;
+      }
       if (operation.kind === "remove_worktree" || operation.kind === "forget_worktree") {
         const target = operation.value.path, owner = tabs().find(tab => tab.path === path);
         const group = owner && worktreeGroupKey(owner);
@@ -2176,6 +2211,22 @@ function App() {
     const rect = anchor.getBoundingClientRect();
     const x = point?.x ?? rect.right - 8, y = point?.y ?? rect.top + 20;
     setRefMenu({ ref, x: Math.max(8, Math.min(x, innerWidth - 222)), y: Math.max(8, Math.min(y, innerHeight - 250)) });
+  }
+  function createWorktree(branch: string) {
+    const owner = repo();
+    if (!owner) return;
+    const primary = owner.worktrees?.[0]?.path ?? owner.path;
+    const sshHost = primary.match(/^ssh:\/\/[^/]+/)?.[0] ?? "";
+    setRefMenu(null); setBranchMenu(false);
+    openActionDialog({ title: `Open ${branch} in a new worktree`,
+      description: "Choose a new folder for this checkout.",
+      submitLabel: "Create worktree",
+      fields: [{ key: "folder", label: "Absolute folder path", value: `${primary.slice(sshHost.length).replace(/[\\/]+$/, "")}-${branch.replace(/\//g, "-")}` }],
+      onSubmit: ({ folder }) => {
+        if (sshHost && !folder.startsWith("/")) { setError("Enter an absolute path on the SSH host.", "Create worktree"); return; }
+        void runAction({ kind: "add_worktree", value: { path: sshHost + folder, branch } }, undefined, owner.path);
+      },
+    });
   }
   function openFileMenu(event: MouseEvent) {
     const element = event.target instanceof Element ? event.target : null;
@@ -2472,19 +2523,20 @@ function App() {
       if (!note) throw new Error(`Saved note ${a.id} was not found${parsed.errors.length ? `; ${parsed.errors.join("; ")}` : ""}`);
       if (!note.target) throw new Error("This legacy note has no target. Update it using write_notes with an explicit target before revealing it");
       const target = note.target, surface = a.view ?? "summary";
+      const current = await invoke<Repo>("repo_snapshot", { path, offset: 0 });
+      const diffItem = { path: note.file, target, baseRevision: diffBaseRevision(target, current.head) };
       let fullContext = false;
-      let value = await invoke<Diff>("repo_diff", { path, target, file: note.file, ignoreWhitespace: false, fullContext });
+      let value = await readDiff(path, diffItem, false, fullContext);
       let matched = resolveNote(note, mcpRows(value, target));
       if (matched.row < 0 && !matched.error && surface === "diff") {
         fullContext = true;
-        value = await invoke<Diff>("repo_diff", { path, target, file: note.file, ignoreWhitespace: false, fullContext });
+        value = await readDiff(path, diffItem, false, fullContext);
         matched = resolveNote(note, mcpRows(value, target));
       }
       if (value.truncated) throw new Error("The diff is truncated; note visibility cannot be confirmed");
       if (matched.row < 0) throw new Error(matched.error ?? (surface === "summary" ? "Note is outside the visible diff context or its quote changed. Retry with view:diff, or update its anchor" : "The saved note no longer matches this diff; update its anchor"));
       const detail = isCommitTarget(target) ? await invoke<Details>("repo_commit", { path, hash: target }) : null;
       const compare = isComparisonTarget(target) ? await pinnedComparison(path, target) : null;
-      const current = await invoke<Repo>("repo_snapshot", { path, offset: 0 });
       await valid(true);
       setTabs(items => items.map(item => item.path === path ? mergeRepo(item, current) : item));
       activateTab(path); setSearchQuery(""); setSearchInput(""); setSearchOpen(false);
@@ -2504,7 +2556,7 @@ function App() {
         cacheDiff(diffLoadKey(path, item, false), value);
         setSummaryDiffs(previous => ({ ...previous, [summaryKey(item)]: true }));
         setChoice(null); setParkedFile(item); setDiff(null);
-      } else { setChoice(item); setParkedFile(null); setDiff(value); shownDiffRevision = item.revision ?? ""; fileDiffBaseRevision = diffBaseRevision(item.target, current.head); }
+      } else showRevealedDiff(item, value, current);
       await refreshHunkNotes(path);
       for (let attempt = 0; attempt < 90; attempt++) {
         await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
@@ -2596,13 +2648,13 @@ function App() {
     const detail = isCommitTarget(commit) ? await invoke<Details>("repo_commit", { path, hash: commit }) : null;
     if (a.parent && !detail?.parents.includes(a.parent)) throw new Error("parent must be a parent of this commit");
     const target = a.parent ? `${a.parent}..${detail!.hash}` : detail?.hash ?? commit;
-    const value = a.file ? await invoke<Diff>("repo_diff", { path, target, file: a.file, ignoreWhitespace: false, fullContext: false }) : null;
+    const current = message.tool === "get_diff" ? null : await invoke<Repo>("repo_snapshot", { path, offset: 0 });
+    if (current && message.tool === "reveal_change" && a.branch && current.branch !== a.branch) throw new Error(`Repository is on ${current.branch}, expected ${a.branch}. Select the matching worktree tab.`);
+    const value = a.file ? await readDiff(path, { path: a.file, target, baseRevision: current ? diffBaseRevision(target, current.head) : undefined }, false) : null;
     const rows = value ? mcpRows(value, target) : [];
-    if (message.tool === "get_diff") return { repository: path, commit, target, parent: a.parent ?? detail?.parents[0] ?? null, file: a.file, ...value, rows };
+    if (!current) return { repository: path, commit, target, parent: a.parent ?? detail?.parents[0] ?? null, file: a.file, ...value, rows };
     if (message.tool !== "reveal_change" && message.tool !== "show_branch") throw new Error("Unknown MCP tool");
-    const current = await invoke<Repo>("repo_snapshot", { path, offset: 0 });
     const compare = !detail && isComparisonTarget(target) ? await pinnedComparison(path, target) : null;
-    if (message.tool === "reveal_change" && a.branch && current.branch !== a.branch) throw new Error(`Repository is on ${current.branch}, expected ${a.branch}. Select the matching worktree tab.`);
     if (value?.truncated && a.highlights?.length) throw new Error("Diff is truncated; exact highlighting cannot be confirmed");
     const selectedRows = highlightRows(rows, a.highlights ?? []);
     if (a.file && !value?.text.trim()) throw new Error("This file has no diff at the requested target");
@@ -2624,9 +2676,7 @@ function App() {
       const item: Choice = working ? workingFiles().find(item => item.path === a.file && item.target === target) ?? { path: a.file, target, status: "M" }
         : { path: a.file, target, status: detail?.files.find(file => file.path === a.file)?.status ?? "M" };
       // The exact diff validated above is the diff rendered below; no second read can shift its lines.
-      setChoice(item); setParkedFile(null); setDiff(value); resetFileInfo(); setFileView("diff");
-      shownDiffRevision = item.revision ?? "";
-      fileDiffBaseRevision = diffBaseRevision(item.target, current.head);
+      showRevealedDiff(item, value, current); resetFileInfo(); setFileView("diff");
       // Keep evidence in other files, but replace this file's ranges. Bound temporary diff storage.
       setMcpHighlights(marks => [...marks.filter(mark => mark.repo !== path || mark.target !== target || mark.file !== a.file),
         ...(selectedRows.size ? [{ repo: path, target, file: a.file!, text: value.text, rows: selectedRows }] : [])].slice(-100));
@@ -3220,6 +3270,7 @@ function App() {
       <button onClick={() => { const name = menu().ref.name; setRefMenu(null); copyText(name); }}>Copy {menu().ref.kind === "tag" ? "tag" : "branch"} name</button>
       <Show when={(menu().ref.kind === "branch" || menu().ref.kind === "remote") && baseBranch() && baseBranch()!.name !== menu().ref.name && !menu().ref.name.endsWith("/HEAD")}><button onClick={() => { const ref = menu().ref; setRefMenu(null); void compareWithBase(ref); }}>Compare with {baseBranch()!.name}</button></Show>
       <Show when={(menu().ref.kind === "branch" && !menu().ref.isHead) || menu().ref.kind === "remote"}><button disabled={actionBusy()} onClick={() => checkoutRef(menu().ref)}>{menu().ref.kind === "remote" ? "Check out as local branch" : "Check out"}</button></Show>
+      <Show when={menu().ref.kind === "branch" && !selectedWorktrees().some(tree => tree.branch === menu().ref.name)}><button disabled={actionBusy()} onClick={() => createWorktree(menu().ref.name)}>Open in new worktree…</button></Show>
       <Show when={menu().ref.kind === "branch"}><button title={`Fast-forward ${menu().ref.name} from its upstream`} disabled={actionBusy()} onClick={() => { const branch = menu().ref.name; setRefMenu(null); void runAction({ kind: "pull_branch", value: { branch } }); }}>Pull {menu().ref.name}</button><button disabled={actionBusy()} onClick={() => renameBranch(menu().ref.name)}>Rename branch…</button><button disabled={actionBusy()} onClick={() => pushRef(menu().ref)}>Push to remote…</button><Show when={!menu().ref.isHead}><button disabled={actionBusy()} onClick={() => { const branch = menu().ref.name; setRefMenu(null); void runAction({ kind: "delete_branch", value: { branch } }, `Delete merged branch ${branch}?`); }}>Delete branch</button><button class="danger" disabled={actionBusy()} onClick={() => { const branch = menu().ref.name; setRefMenu(null); void runAction({ kind: "force_delete_branch", value: { branch } }, `Force delete branch ${branch}? Unmerged commits may become unreachable.`); }}>Force delete branch</button></Show></Show>
       <Show when={menu().ref.kind === "remote" && !menu().ref.name.endsWith("/HEAD")}><button class="danger" disabled={actionBusy()} onClick={() => { const target = remoteBranch(menu().ref); setRefMenu(null); if (target) void runAction({ kind: "delete_remote_branch", value: target }, `Delete branch ${target.branch} from ${target.remote}?`); }}>Delete remote branch</button></Show>
       <Show when={menu().ref.kind === "tag"}><button disabled={actionBusy()} onClick={() => pushRef(menu().ref)}>Push tag to remote…</button><button disabled={actionBusy()} onClick={() => { const name = menu().ref.name; setRefMenu(null); void runAction({ kind: "delete_tag", value: { name } }, `Delete local tag ${name}?`); }}>Delete local tag</button><button class="danger" disabled={actionBusy()} onClick={() => deleteRemoteTag(menu().ref.name)}>Delete remote tag…</button></Show>
@@ -3306,7 +3357,7 @@ ${details()!.body.trimEnd()}` : ""}</pre><Show when={details()!.canEditMessage &
               <Show when={fileView() === "diff"}>
                 <Show when={selected() === "working"}><div class="file-actions"><Show when={choice()?.target === "staged"} fallback={<button disabled={actionBusy()} onClick={() => void runAction({ kind: "stage_file", value: { path: choice()!.path } })}>{choice()?.target === "working" && choice()?.status === "U" ? "Mark resolved" : "Stage file"}</button>}><button disabled={actionBusy()} onClick={() => void runAction({ kind: "unstage_file", value: { path: choice()!.path } })}>Unstage file</button></Show><Show when={choice()?.target === "working" && choice()?.status !== "U"}><button class="danger" disabled={actionBusy()} onClick={() => void runAction({ kind: "discard_file", value: { path: choice()!.path } }, `Discard changes to ${choice()!.path}?`)}>Discard changes</button></Show></div></Show>
                 <Show when={choice()?.target === "working" && choice()?.status === "U"}><div class="diff-filter-note">Conflicted file. Edit the file or choose a side in the conflict panel, then mark it resolved.</div></Show>
-                <Show when={ignoreWhitespace() && choice()?.target !== "untracked"}><div class="diff-filter-note">{whitespaceNote()}</div></Show><Show when={fullFile() && !ignoreWhitespace() && selected() === "working" && choice()?.target !== "untracked" && choice()?.target !== "tracked"}><div class="diff-filter-note">Hunk and line staging is off in full-file view. Double-click code to edit it in the side editor.</div></Show><Show when={diff()} fallback={<div class="empty-note">Loading diff…</div>}>{current => <DiffText value={current()} item={choice()!} scrollRoot={detailsScroll} working={selected() === "working"} ignoreWhitespace={ignoreWhitespace()} fullContext={fullFile()} actionBusy={actionBusy()} repoPath={repo()!.path} aiRows={mcpHighlight(choice())?.text === current().text ? mcpHighlight(choice())?.rows : undefined} moves={codeMoves()} onMove={jumpToMovedCode} onSelection={setDiffSelection} onOpenEditor={expandedPane() === "changes" ? undefined : (line, marks) => openSideEditor(choice()!, line, marks, false)} onAction={(operation, confirmation) => void runAction(operation, confirmation)} />}</Show>
+                <Show when={ignoreWhitespace() && choice()?.target !== "untracked"}><div class="diff-filter-note">{whitespaceNote()}</div></Show><Show when={fullFile() && !ignoreWhitespace() && selected() === "working" && choice()?.target !== "untracked" && choice()?.target !== "tracked"}><div class="diff-filter-note">Hunk and line staging is off in full-file view. Double-click code to edit it in the side editor.</div></Show><Show when={diff()} fallback={<div class="empty-note">Loading diff…</div>}>{current => <DiffText value={current()} item={choice()!} scrollRoot={detailsScroll} working={selected() === "working"} ignoreWhitespace={ignoreWhitespace()} fullContext={fullFile()} actionBusy={actionBusy() || shownDiffBaseRevision() !== diffBaseRevision(choice()?.target ?? "", repo()?.head)} repoPath={repo()!.path} aiRows={mcpHighlight(choice())?.text === current().text ? mcpHighlight(choice())?.rows : undefined} moves={codeMoves()} onMove={jumpToMovedCode} onSelection={setDiffSelection} onOpenEditor={expandedPane() === "changes" ? undefined : (line, marks) => openSideEditor(choice()!, line, marks, false)} onAction={(operation, confirmation) => void runAction(operation, confirmation)} />}</Show>
               </Show>
               <Show when={fileView() === "edit" && selected() === "working"}><div class="file-edit-view"><Show when={activeFileDraft()} fallback={<div class="empty-note">{fileEditError() || (fileEditLoading() ? "Loading file…" : "No editable file loaded")}</div>}>{draft => <><div class="file-edit-toolbar"><span>{draft().stageOnSave ? "Saving stages the whole file" : "Edits remain unstaged until you stage them"}</span><button disabled={fileEditSaving()} onClick={discardEditedFile}>Cancel</button><button class="file-edit-save" disabled={fileEditSaving() || draft().text === draft().original} onClick={() => void saveEditedFile()}>{fileEditSaving() ? "Saving…" : "Save · Ctrl+S"}</button></div><Show when={fileEditError()}>{message => <div class="file-edit-error" title={message()}>{describeError(message()).summary}</div>}</Show><textarea class="file-edit-textarea" aria-label={`Edit ${draft().path}`} spellcheck={false} disabled={fileEditSaving()} value={draft().text} onInput={event => setFileDraft(current => current ? { ...current, text: event.currentTarget.value } : current)} onKeyDown={event => { if (event.key === "Tab") { event.preventDefault(); const input = event.currentTarget; const start = input.selectionStart; const end = input.selectionEnd; input.setRangeText("  ", start, end, "end"); setFileDraft(current => current ? { ...current, text: input.value } : current); } }} /></>}</Show></div></Show>
               <Show when={fileView() === "history"}><div class="file-inspection"><div class="file-inspection-heading">File history · {inspectRevision().slice(0, 8)}</div><Show when={fileInfoError()}>{message => <div class="empty-note" title={message()}>{describeError(message()).summary}</div>}</Show><Show when={fileHistory()} fallback={<div class="empty-note">{fileInfoLoading() ? "Loading file history…" : "No file history loaded"}</div>}>{history => <><For each={history().commits}>{entry => <button class="file-history-row" title={`${entry.path} · ${entry.hash}`} onClick={() => void openHistoryCommit(entry)}><span class="file-history-subject">{entry.subject}</span><span class="file-history-meta">{entry.author} · {new Date(entry.timestamp * 1000).toLocaleDateString()} · {entry.hash.slice(0, 8)}</span></button>}</For><Show when={!history().commits.length && !fileInfoLoading()}><div class="empty-note">No committed history for this file.</div></Show><Show when={history().hasMore}><button class="load-more" disabled={fileInfoLoading()} onClick={() => void loadFileHistory(history().commits.length)}>{fileInfoLoading() ? "Loading…" : "Load more history"}</button></Show></>}</Show></div></Show>

@@ -25,6 +25,8 @@ The comparison follows both branches as they move. You can also **pull master/ma
 
 Worktree tabs pin `main` and `master` on the left and default to newest first by creation date. Drag other tabs to keep a custom order; newly discovered worktrees appear after the pinned tabs. Saved AI comments preserve the code or comment you are reading when comments arrive or change.
 
+The worktree row shows checked-out branches. To give a local branch its own tab, right-click it under **Branches** and choose **Open in new worktree…**. Choose a folder to check it out separately from your current work.
+
 ## The explanation belongs beside the code
 
 AI change notes sit directly above the lines they describe. Review the implementation and the reason for it in the same place, without searching through a chat.

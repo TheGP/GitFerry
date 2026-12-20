@@ -13,6 +13,8 @@ worktrees[1].mergedInto = "origin/main";
 let topicStatus = [];
 let stalePrimaryListing = false;
 let topicDiffGate = null;
+const baselineLabels = new Map([["1", "topic"], ["2", "topic-next"], ["3", "topic-latest"], ["4", "topic-latest"], ["5", "topic-before-switch"], ["6", "topic-after-switch"]]);
+const patchContext = Array.from({ length: 300 }, (_, index) => ` unchanged line ${index}\n`).join("");
 const snapshot = repo => {
   const tree = worktrees.find(tree => tree.path === repo);
   const listed = repo === independent ? [{ ...worktrees[0], path: independent, branch: "independent" }]
@@ -29,6 +31,7 @@ const statusByPath = new Map();
 const checkouts = [];
 let showBranchRefs = false;
 let showSidebarRefs = true;
+let showMaster = false;
 let destinationGate = null, failNextSnapshot = null;
 
 async function main() {
@@ -54,6 +57,13 @@ async function main() {
       checkouts.push(args);
       return "";
     }
+    if (command === "repo_action" && args.operation.kind === "add_worktree") {
+      const { path, branch } = args.operation.value;
+      assert.equal(args.path, primary);
+      assert.equal(branch, "master");
+      worktrees.push({ ...worktrees[0], path, branch });
+      return "";
+    }
     if (command === "repo_action" && ["remove_worktree", "forget_worktree"].includes(args.operation.kind)) {
       assert.equal(args.operation.value.confirmed, true);
       assert.equal(args.operation.value.expected_head, "1".repeat(40));
@@ -75,6 +85,7 @@ async function main() {
         ...["remote", "tag", "stash", "submodule"].map(kind => ({ name: kind === "remote" ? "origin/main" : "entry", kind, target: "1".repeat(40), isHead: false })),
       ];
       if (showBranchRefs) result.refs = [{ name: "main", kind: "branch", target: "1".repeat(40), isHead: result.branch === "main" }];
+      if (showMaster) result.refs.push({ name: "master", kind: "branch", target: result.head, isHead: result.branch === "master" });
       return result;
     }
     if (command === "repo_state") {
@@ -92,7 +103,8 @@ async function main() {
           topicDiffGate.started = true;
           await topicDiffGate.promise;
         }
-        return { text: `diff --git a/branch-baseline.txt b/branch-baseline.txt\n--- a/branch-baseline.txt\n+++ b/branch-baseline.txt\n@@ -1 +1 @@\n-${checkout.branch} base\n+shared staged content\n`, truncated: false };
+        const baseline = args.path === topic && args.target.startsWith("staged:") ? baselineLabels.get(args.target["staged:".length]) : checkout.branch;
+        return { text: `diff --git a/branch-baseline.txt b/branch-baseline.txt\n--- a/branch-baseline.txt\n+++ b/branch-baseline.txt\n@@ -1,301 +1,301 @@\n-${baseline} base\n+shared staged content\n${patchContext}`, truncated: false };
       }
       return { text: statusByPath.has(args.path) ? "diff --git a/draft.txt b/draft.txt\n--- a/draft.txt\n+++ b/draft.txt\n@@ -1 +1 @@\n-before\n+original\n" : "", truncated: false };
     }
@@ -207,6 +219,46 @@ async function main() {
   await waitDiff("topic-latest base");
   assert.equal(topicDiffGate.started, true);
   topicDiffGate = null;
+
+  const refresh = () => page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", ctrlKey: true })));
+  const holdTopicDiff = () => {
+    let release;
+    topicDiffGate = { started: false, promise: new Promise(resolve => { release = resolve; }) };
+    return { gate: topicDiffGate, release };
+  };
+  const waitForRead = async gate => {
+    for (let attempt = 0; !gate.started && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(gate.started, true);
+  };
+  const scrollTop = await page.$eval(".details-scroll", pane => { pane.scrollTop = 4000; return pane.scrollTop; });
+  assert.ok(scrollTop > 1000);
+  const unrelated = holdTopicDiff();
+  topicTree.head = "4".repeat(40);
+  await refresh();
+  await waitForRead(unrelated.gate);
+  assert.equal(await page.$eval(".details-scroll", pane => pane.scrollTop), scrollTop, "Keeping an unchanged patch visible preserves the reading position during a same-branch refresh");
+  topicDiffGate = null;
+  unrelated.release();
+  await page.waitForSelector(".hunk-action:not(:disabled)");
+  assert.equal(await page.$eval(".details-scroll", pane => pane.scrollTop), scrollTop);
+
+  const slow = holdTopicDiff();
+  topicTree.branch = "topic-before-switch";
+  topicTree.head = "5".repeat(40);
+  await refresh();
+  await waitForRead(slow.gate);
+  topicDiffGate = null;
+  topicTree.branch = "topic-after-switch";
+  topicTree.head = "6".repeat(40);
+  await refresh();
+  await waitDiff("topic-after-switch base");
+  slow.release();
+  topicTree.branch = "topic-before-switch";
+  topicTree.head = "5".repeat(40);
+  await refresh();
+  await waitDiff("topic-before-switch base");
+  assert.doesNotMatch(await page.$eval(".details-pane .diff-content", code => code.textContent), /topic-after-switch base/);
+
   topicTree.branch = "topic";
   topicTree.head = "1".repeat(40);
   statusByPath.delete(primary);
@@ -438,6 +490,19 @@ async function main() {
     await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "main" && !document.querySelector(".worktree-tabbar"));
   }
   console.log("Worktree recovery: occupied main branch navigation, external deletion, permission errors, navigation races and unsaved editors passed");
+  const masterPath = "C:/trees/master with spaces";
+  showMaster = true;
+  await refresh();
+  await page.keyboard.press("Escape");
+  await page.locator(".branch-chip").click();
+  await page.locator('button[aria-label="More actions for master"]').click();
+  await page.locator('.ref-action-popover button::-p-text(Open in new worktree)').click();
+  await page.locator('.action-dialog input').fill(masterPath);
+  await page.locator(".action-dialog-submit").click();
+  await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "master");
+  assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), masterPath);
+  assert.equal(await page.$eval(".worktree-tab[title='C:/repos/app']", tab => tab.textContent.trim()), "main");
+  assert.deepEqual(checkouts, [], "Opening master in a new worktree keeps the existing checkout on its branch");
   await page.locator(".repo-tab:first-child .tab-close").click();
   await page.waitForFunction(() => document.querySelectorAll(".repo-tab").length === 1);
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("gitferry.openTabs"))), [independent]);

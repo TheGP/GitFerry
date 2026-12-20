@@ -10,6 +10,32 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 #[test]
+fn add_worktree_opens_existing_branch_and_preserves_dirty_checkout() {
+    let temp = tempfile::tempdir().unwrap();
+    let primary = temp.path().join("primary");
+    let linked = temp.path().join("master checkout é");
+    let duplicate = temp.path().join("duplicate");
+    git(temp.path(), &["init", "-q", "-b", "topic", primary.to_str().unwrap()]);
+    git(&primary, &["config", "user.name", "Test"]);
+    git(&primary, &["config", "user.email", "test@example.com"]);
+    git(&primary, &["commit", "-qm", "Base", "--allow-empty"]);
+    git(&primary, &["branch", "master"]);
+    std::fs::write(primary.join("draft.txt"), "keep this draft\n").unwrap();
+    let create = |path: &Path, branch: &str| action(primary.to_str().unwrap(), RepoAction::AddWorktree {
+        path: path.to_str().unwrap().into(), branch: branch.into(),
+    });
+    assert!(create(Path::new("relative"), "master").is_err());
+    assert!(create(&linked, "missing").is_err());
+    create(&linked, "master").unwrap();
+    assert!(create(&duplicate, "master").is_err());
+    assert!(!duplicate.exists());
+    let snapshot = snapshot_with(primary.to_str().unwrap(), 0, 1, ReadBackend::Git).unwrap();
+    assert_eq!(snapshot.branch, "topic");
+    assert!(snapshot.worktrees.iter().any(|tree| tree.branch == "master"));
+    assert_eq!(std::fs::read_to_string(primary.join("draft.txt")).unwrap(), "keep this draft\n");
+}
+
+#[test]
 fn creation_dates_follow_worktree_registration_not_branch_commits() {
     let temp = tempfile::tempdir().unwrap();
     let primary = temp.path().join("main");

@@ -24,6 +24,28 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn staged_diff_uses_its_requested_base_after_head_moves() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.name", "Test"]);
+    git(root, &["config", "user.email", "test@example.com"]);
+    let path = root.to_str().unwrap();
+    std::fs::write(root.join("file.txt"), "first base\n").unwrap();
+    git(root, &["add", "file.txt"]);
+    git(root, &["commit", "-qm", "First"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+    std::fs::write(root.join("file.txt"), "second base\n").unwrap();
+    git(root, &["commit", "-qam", "Second"]);
+    std::fs::write(root.join("file.txt"), "index version\n").unwrap();
+    git(root, &["add", "file.txt"]);
+    let expected = diff(path, &format!("staged:{base}"), "file.txt").unwrap().text;
+    assert!(expected.contains("-first base\n+index version"));
+    assert!(diff(path, "staged", "file.txt").unwrap().text.contains("-second base\n+index version"));
+    assert!(diff(path, "staged:HEAD", "file.txt").is_err());
+}
+
+#[test]
 fn reword_commit_preserves_dirty_files_and_merge_history() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
