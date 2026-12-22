@@ -62,6 +62,25 @@ test("leaves unpaired lines of an uneven block unhighlighted", () => {
   assert.equal(changedText(after), "3");
 });
 
+test("pairs positional arguments with the matching named properties", () => {
+  const values = [
+    "[...CARD_ICON_CANDIDATES]",
+    "WIDGET_MATCHERS.BACKGROUND_IMAGE",
+    "WIDGET_MATCHERS.TITLE_ELEMENT",
+    "WIDGET_MATCHERS.OVERLAY_PANEL",
+    "CAPTION_EXCLUSION_TEXT",
+  ];
+  const keys = ["icons", "backgroundImage", "titleElement", "overlayPanel", "excludedCaption"];
+  const positional = values.map(value => `    ${value},`);
+  const named = ["    {", ...values.map((value, index) => `        ${keys[index]}: ${value},`), "    },"];
+  const args = [hunk("@@ -1,5 +1,7 @@"), ...positional.map(deleted), ...named.map(added)];
+  const parts = highlightDiff(args, "widget.ts", 1000);
+  assert.deepEqual(parts.map(changedText), ["", ...values.map(() => ""), "", ...keys.map(key => `${key}: `), ""]);
+
+  const reverse = highlightDiff([...named.map(deleted), ...positional.map(added)], "widget.ts", 1000);
+  assert.deepEqual(reverse.map(changedText), ["", ...keys.map(key => `${key}: `), "", ...values.map(() => "")]);
+});
+
 test("word highlighting starts at 40% shared characters", () => {
   // 10 of 26 shared characters (0.38) stays plain; 12 of 28 (0.43) is highlighted.
   const below = highlightDiff([hunk("@@ -1 +1 @@"), deleted("aaaaa bbbb cccc"), added("aaaaa dddd eeee")], "a.txt", 100);

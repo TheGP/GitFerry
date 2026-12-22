@@ -17,8 +17,12 @@ export type DiffRow = { line: string; kind: string; hunkIndex: number };
 export type HighlightPart = { text: string; types: string[]; changed: boolean };
 export type WordRange = { start: number; end: number };
 type TokenPart = { text: string; types: string[] };
+type WordComparison = { ranges: [WordRange[], WordRange[]]; similarity: number; preservesLine: boolean };
 
 const MIN_SIMILARITY = 0.4;
+const MIN_SHIFTED_SIMILARITY = 0.85;
+const LINE_ALIGNMENT_BUDGET = 2_000_000;
+const MAX_LINE_PAIRS = 512;
 
 const grammarByExtension: Record<string, string> = {
   ts: "typescript", tsx: "tsx", mts: "typescript", cts: "typescript",
@@ -46,9 +50,9 @@ function splitWords(value: string): { text: string; start: number; end: number }
   return result;
 }
 
-export function changedWordRanges(before: string, after: string): [WordRange[], WordRange[]] {
-  if (before === after) return [[], []];
-  if (before.length > 2400 || after.length > 2400) return [[], []];
+function compareWords(before: string, after: string): WordComparison | undefined {
+  if (before === after) return { ranges: [[], []], similarity: 1, preservesLine: true };
+  if (before.length > 2400 || after.length > 2400) return;
   let a = splitWords(before);
   let b = splitWords(after);
   // Long commands often change only a few words. Keep their original offsets, but
@@ -66,7 +70,7 @@ export function changedWordRanges(before: string, after: string): [WordRange[], 
   a = a.slice(prefix, oldEnd);
   b = b.slice(prefix, newEnd);
   // Bound quadratic work for generated and minified lines.
-  if (a.length > 180 || b.length > 180) return [[], []];
+  if (a.length > 180 || b.length > 180) return;
   const scores = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
   for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--)
     scores[i][j] = a[i].text === b[j].text ? scores[i + 1][j + 1] + 1 : Math.max(scores[i + 1][j], scores[i][j + 1]);
@@ -80,9 +84,40 @@ export function changedWordRanges(before: string, after: string): [WordRange[], 
   }
   // Lines that merely sit side by side (e.g. one line split into several) share almost nothing;
   // marking nearly every word as changed is noise, so only highlight genuinely similar lines.
-  const total = before.replace(/\s+/g, "").length + after.replace(/\s+/g, "").length;
-  if (total > 0 && (2 * common) / total < MIN_SIMILARITY) return [[], []];
-  return [oldRanges, newRanges];
+  const oldLength = before.replace(/\s+/g, "").length, newLength = after.replace(/\s+/g, "").length;
+  const total = oldLength + newLength;
+  const similarity = total ? (2 * common) / total : 1;
+  if (similarity < MIN_SIMILARITY) return;
+  return { ranges: [oldRanges, newRanges], similarity, preservesLine: common === Math.min(oldLength, newLength) };
+}
+
+export function changedWordRanges(before: string, after: string): [WordRange[], WordRange[]] {
+  return compareWords(before, after)?.ranges ?? [[], []];
+}
+
+function alignChangedLines(before: string[], after: string[]): [number, number][] {
+  const scores = Array.from({ length: before.length + 1 }, () => new Float64Array(after.length + 1));
+  const matched = Array.from({ length: before.length }, () => new Uint8Array(after.length));
+  for (let oldIndex = before.length - 1; oldIndex >= 0; oldIndex--) {
+    for (let newIndex = after.length - 1; newIndex >= 0; newIndex--) {
+      const skip = Math.max(scores[oldIndex + 1][newIndex], scores[oldIndex][newIndex + 1]);
+      scores[oldIndex][newIndex] = skip;
+      const comparison = compareWords(before[oldIndex], after[newIndex]);
+      // A shifted line needs stronger evidence so a fragment of a split line won't steal a match.
+      if (!comparison || oldIndex !== newIndex && !comparison.preservesLine && comparison.similarity < MIN_SHIFTED_SIMILARITY) continue;
+      const score = scores[oldIndex + 1][newIndex + 1] + comparison.similarity + Number(comparison.preservesLine);
+      if (score < skip) continue;
+      scores[oldIndex][newIndex] = score;
+      matched[oldIndex][newIndex] = 1;
+    }
+  }
+  const pairs: [number, number][] = [];
+  for (let oldIndex = 0, newIndex = 0; oldIndex < before.length && newIndex < after.length;) {
+    if (matched[oldIndex][newIndex]) pairs.push([oldIndex++, newIndex++]);
+    else if (scores[oldIndex + 1][newIndex] >= scores[oldIndex][newIndex + 1]) oldIndex++;
+    else newIndex++;
+  }
+  return pairs;
 }
 
 function flatten(tokens: Prism.TokenStream, types: string[], result: TokenPart[]): void {
@@ -146,17 +181,33 @@ export function highlightFileLines(text: string, path: string, changed?: Map<num
 
 export function highlightDiff(rows: DiffRow[], path: string, diffLength: number): HighlightPart[][] {
   const changed = new Map<number, WordRange[]>();
+  let alignmentBudget = LINE_ALIGNMENT_BUDGET;
   for (let index = 0; diffLength <= 180_000 && index < rows.length;) {
     if (rows[index].kind !== "deleted") { index++; continue; }
     const start = index;
     while (rows[index]?.kind === "deleted") index++;
     const added = index;
     while (rows[index]?.kind === "added") index++;
-    const pairs = Math.min(added - start, index - added);
-    for (let pair = 0; pair < pairs; pair++) {
-      const [before, after] = changedWordRanges(codeFor(rows[start + pair]), codeFor(rows[added + pair]));
-      changed.set(start + pair, before);
-      changed.set(added + pair, after);
+    if (index === added) continue;
+    const before = rows.slice(start, added).map(codeFor);
+    const after = rows.slice(added, index).map(codeFor);
+    const pairCount = before.length * after.length;
+    // Token work grows with the product of the two blocks' lengths.
+    const cost = before.reduce((total, line) => total + line.length + 1, 0) * after.reduce((total, line) => total + line.length + 1, 0);
+    let pairs: [number, number][];
+    if (pairCount > 1 && pairCount <= MAX_LINE_PAIRS && cost <= alignmentBudget) {
+      alignmentBudget -= cost;
+      pairs = alignChangedLines(before, after);
+    } else {
+      pairs = Array.from({ length: Math.min(before.length, after.length) }, (_, position) => [position, position]);
+    }
+    for (const [oldIndex, newIndex] of pairs) {
+      const oldCode = before[oldIndex], newCode = after[newIndex];
+      const [oldRanges, newRanges] = changedWordRanges(oldCode, newCode);
+      // Keep indentation in the rendered line without drawing a word highlight across it.
+      const oldIndent = oldCode.length - oldCode.trimStart().length, newIndent = newCode.length - newCode.trimStart().length;
+      changed.set(start + oldIndex, oldRanges.filter(range => range.start >= oldIndent));
+      changed.set(added + newIndex, newRanges.filter(range => range.start >= newIndent));
     }
   }
   const grammar = grammarFor(path);
