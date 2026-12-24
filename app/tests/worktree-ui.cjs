@@ -205,7 +205,32 @@ async function main() {
   await page.locator(`.worktree-tab[title='${topic}']`).click();
   await waitDiff("topic-next base");
   assert.doesNotMatch(await page.$eval(".details-pane .diff-content", code => code.textContent), /topic base|main base/);
-  await page.locator('.summary-open-tab[aria-label="Open branch-baseline.txt in a tab"]').click();
+  const openFileTab = () => page.locator('.summary-open-tab[aria-label="Open branch-baseline.txt in a tab"]').click();
+  const closeFileTab = () => page.locator('.details-tab-close[aria-label="Close branch-baseline.txt"]').click();
+  const summaryScroll = await page.$eval(".details-scroll", pane => { pane.scrollTop = 3500; return pane.scrollTop; });
+  assert.ok(summaryScroll > 1000, "The Summary fixture has enough lines to scroll");
+  const assertSummaryScroll = async () => {
+    await page.waitForSelector(".summary-diff-card .diff-content");
+    assert.equal(await page.$eval(".details-scroll", pane => pane.scrollTop), summaryScroll);
+  };
+  await openFileTab();
+  await page.waitForSelector(".details-pane .diff-heading");
+  await page.locator(".details-tabs .details-tab:first-child").click();
+  await assertSummaryScroll();
+  await page.locator(".file-tab .details-tab-label").click();
+  await page.waitForSelector(".details-pane .diff-heading");
+  await closeFileTab();
+  await assertSummaryScroll();
+  await openFileTab();
+  await page.waitForFunction(scrollTop => {
+    const view = JSON.parse(localStorage.getItem("gitferry.detailsView") ?? "null");
+    return view?.file?.open && view.summary?.scrollTop === scrollTop;
+  }, {}, summaryScroll);
+  await page.reload();
+  await page.waitForSelector(".file-tab.active");
+  await closeFileTab();
+  await assertSummaryScroll();
+  await openFileTab();
   await page.waitForSelector(".diff-heading");
   await waitDiff("topic-next base");
   let releaseTopicDiff;

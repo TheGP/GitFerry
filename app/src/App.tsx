@@ -1631,21 +1631,53 @@ function App() {
   });
   // The details pane of the active repository (open file tab and scroll positions) survives restarts. Summary scroll is
   // saved as the file card at the top plus the distance into it, since lazily loaded diffs change pixel offsets.
-  type DetailsView = { repo: string; selected: string; file?: { path: string; target: string; open: boolean; scrollTop: number }; summary?: { path: string; target: string; offset: number } };
+  type SummaryPosition = { path?: string; target?: string; offset?: number; scrollTop?: number };
+  type DetailsView = { repo: string; selected: string; file?: { path: string; target: string; open: boolean; scrollTop: number }; summary?: SummaryPosition };
   let pendingDetails: DetailsView | null = (() => { try { return JSON.parse(localStorage.getItem(detailsViewKey) ?? "null"); } catch { return null; } })();
+  let savedSummary: Pick<DetailsView, "repo" | "selected" | "summary"> | null = null;
   // Give up restoring (and resume saving) if the saved view never comes back, e.g. its working tree is now clean.
   window.setTimeout(() => { pendingDetails = null; }, 15_000);
   const sameFile = (item: Choice, saved: { path: string; target: string }) => item.path === saved.path && (selected() === "compare" || item.target === saved.target);
+  function captureSummaryPosition(): SummaryPosition | undefined {
+    if (!detailsScroll?.scrollTop) return;
+    const top = detailsScroll.getBoundingClientRect().top;
+    const card = [...detailsScroll.querySelectorAll<HTMLElement>(".summary-diff-card")].find(element => element.getBoundingClientRect().bottom > top);
+    return { scrollTop: detailsScroll.scrollTop, ...(card ? { path: card.dataset.path, target: card.dataset.target, offset: top - card.getBoundingClientRect().top } : {}) };
+  }
+  const savedSummaryPosition = () => savedSummary && savedSummary.repo === activePath() && savedSummary.selected === selected() ? savedSummary.summary : undefined;
+  function restoreSummaryPosition(position: SummaryPosition | undefined) {
+    const pane = detailsScroll;
+    const viewRequest = request;
+    const restore = () => {
+      const card = position?.path && [...pane.querySelectorAll<HTMLElement>(".summary-diff-card")].find(element => element.dataset.path === position.path &&
+        (selected() === "compare" || element.dataset.target === position.target));
+      if (!card || position?.offset === undefined) { pane.scrollTop = position?.scrollTop ?? 0; return true; }
+      const rect = card.getBoundingClientRect();
+      const cardTop = pane.scrollTop + rect.top - pane.getBoundingClientRect().top;
+      const desired = cardTop + position.offset;
+      pane.scrollTop = cardTop + Math.min(position.offset, rect.height);
+      return rect.height >= position.offset && pane.scrollTop + 1 >= desired;
+    };
+    if (restore()) return;
+    // A lazy card can still be a placeholder. Retry while it loads and yield to user input.
+    const controller = new AbortController();
+    for (const event of ["pointerdown", "wheel", "touchstart", "keydown"]) {
+      window.addEventListener(event, () => controller.abort(), { capture: true, passive: true, signal: controller.signal });
+    }
+    const deadline = performance.now() + 2000;
+    const retry = () => {
+      if (controller.signal.aborted) return;
+      if (request !== viewRequest || choice() || !pane.isConnected || !pane.clientHeight || performance.now() >= deadline || restore()) controller.abort();
+      else window.setTimeout(retry, 100);
+    };
+    window.setTimeout(retry, 100);
+  }
   function saveDetailsView() {
     const repoPath = activePath();
     if (pendingDetails || !repoPath || !detailsScroll) return;
     const file = choice() ?? parkedFile();
-    const view: DetailsView = { repo: repoPath, selected: selected(), ...(file ? { file: { path: file.path, target: file.target, open: Boolean(choice()), scrollTop: choice() ? detailsScroll.scrollTop : 0 } } : {}) };
-    if (!choice()) {
-      const top = detailsScroll.getBoundingClientRect().top;
-      const card = [...detailsScroll.querySelectorAll<HTMLElement>(".summary-diff-card")].find(element => element.getBoundingClientRect().bottom > top);
-      if (card && detailsScroll.scrollTop > 0) view.summary = { path: card.dataset.path ?? "", target: card.dataset.target ?? "", offset: top - card.getBoundingClientRect().top };
-    }
+    const view: DetailsView = { repo: repoPath, selected: selected(), summary: choice() ? savedSummaryPosition() : captureSummaryPosition(),
+      ...(file ? { file: { path: file.path, target: file.target, open: Boolean(choice()), scrollTop: choice() ? detailsScroll.scrollTop : 0 } } : {}) };
     localStorage.setItem(detailsViewKey, JSON.stringify(view));
   }
   let detailsSaveTimer = 0;
@@ -1660,22 +1692,13 @@ function App() {
     if (selected() !== view.selected || !files().length) return;
     untrack(() => {
       pendingDetails = null;
+      savedSummary = view;
       const file = view.file && files().find(item => sameFile(item, view.file!));
       if (file && view.file!.open) { void selectFile(file, view.file!.scrollTop); return; }
       if (file) setParkedFile(file);
-      const summary = view.summary;
-      if (!summary) return;
-      // Cards load their diffs lazily; retry briefly until the saved card is tall enough to scroll into.
-      const started = performance.now();
-      const restore = () => {
-        if (choice() || performance.now() - started > 2000) return;
-        const card = [...detailsScroll.querySelectorAll<HTMLElement>(".summary-diff-card")].find(element => element.dataset.path === summary.path && (selected() === "compare" || element.dataset.target === summary.target));
-        if (!card) return;
-        const rect = card.getBoundingClientRect();
-        detailsScroll.scrollTop += rect.top - detailsScroll.getBoundingClientRect().top + Math.min(summary.offset, rect.height);
-        if (rect.height < summary.offset) window.setTimeout(restore, 100);
-      };
-      window.setTimeout(restore);
+      if (view.summary) requestAnimationFrame(() => {
+        if (!choice() && savedSummaryPosition() === view.summary) restoreSummaryPosition(view.summary);
+      });
     });
   });
   function showComparison() {
@@ -1683,11 +1706,20 @@ function App() {
     navigationArea = "commits"; request++; resetFileInfo();
     setSelected("compare"); setDetails(null); setChoice(null); setParkedFile(null); setDiff(null); setKeyboardFileKey(null);
   }
-  function closeFileTab() {
+  function returnToSummary(closeFile = false) {
+    const file = choice();
+    if (!file) {
+      if (closeFile) setParkedFile(null);
+      return;
+    }
+    cancelDiffScroll(detailsScroll);
     request++;
-    setParkedFile(null);
-    if (choice()) { setChoice(null); setDiff(null); resetFileInfo(); }
-    if (detailsScroll) detailsScroll.scrollTop = 0;
+    batch(() => {
+      setParkedFile(closeFile ? null : file);
+      setChoice(null); setDiff(null);
+      if (closeFile) resetFileInfo();
+    });
+    restoreSummaryPosition(savedSummaryPosition());
   }
   function closeComparison() {
     const path = activePath();
@@ -1754,13 +1786,21 @@ function App() {
     revealChangesPane();
     const path = activePath();
     if (!path) return;
+    if (!choice() && restoreScroll === undefined) savedSummary = { repo: path, selected: selected(), summary: captureSummaryPosition() };
     navigationArea = "files";
     const keepEditing = fileView() === "edit" && selected() === "working" && choice()?.path === item.path;
     resetFileInfo();
     if (keepEditing) setFileView("edit");
     setChoice(item); setDiff(null); setKeyboardFileKey(summaryKey(item));
-    const reveal = () => restoreScroll === undefined ? requestAnimationFrame(revealDiff) : window.setTimeout(() => { detailsScroll.scrollTop = restoreScroll; });
-    await loadFileDiff(path, item, result => { setDiff(result); reveal(); });
+    await loadFileDiff(path, item, result => {
+      setDiff(result);
+      const viewRequest = request;
+      requestAnimationFrame(() => {
+        if (request !== viewRequest || !choice()) return;
+        if (restoreScroll === undefined) revealDiff();
+        else detailsScroll.scrollTop = restoreScroll;
+      });
+    });
   }
   // Reloads the open file's diff after its file changes without clearing it first, so the rendered rows update
   // in place and the view, scroll position and file view (history, blame, edit) stay as they are.
@@ -3312,7 +3352,7 @@ function App() {
             <Show when={!displayedCommits().length}><div class="empty-note">{searchBusy() ? "Searching…" : searchQuery() ? "No matching commits" : "No commits yet"}</div></Show>
           </div>
         </section><div class="splitter commits-splitter" onPointerDown={event => startResize(bottomLayout() ? "history" : "commits", event)} />
-        <section class={`details-pane ${wrapDiffLines() ? "wrap-diff-lines" : ""}`} onContextMenu={openFileMenu} onPointerDown={() => { navigationArea = "files"; }}><div class="details-tabs"><button class={`details-tab ${!choice() ? "active" : ""}`} onClick={() => { if (choice()) setParkedFile(choice()); setChoice(null); setDiff(null); detailsScroll.scrollTop = 0; }}>SUMMARY</button><Show when={choice() ?? parkedFile()}>{file => <div class={`details-tab file-tab ${choice() ? "active" : ""}`} title={file().path}><button class="details-tab-label" onClick={() => { if (!choice()) void selectFile(file()); }}>{file().path.split("/").pop()?.split("\\").pop()}</button><button class="details-tab-close" title="Close file" aria-label={`Close ${file().path}`} onClick={closeFileTab}><Icon name="close" /></button></div>}</Show><PaneExpandButton pane="Changes" expanded={expandedPane() === "changes"} onToggle={() => toggleExpandedPane("changes")} /></div><Show when={!choice() || fileView() === "diff"}><div class="diff-controls"><label class="diff-wrap-toggle" title="Wrap long diff lines; turn off to scroll horizontally"><input type="checkbox" aria-label="Wrap diff lines" checked={wrapDiffLines()} onChange={event => setWrapDiffLines(event.currentTarget.checked)} />Wrap lines</label></div></Show>
+        <section class={`details-pane ${wrapDiffLines() ? "wrap-diff-lines" : ""}`} onContextMenu={openFileMenu} onPointerDown={() => { navigationArea = "files"; }}><div class="details-tabs"><button class={`details-tab ${!choice() ? "active" : ""}`} onClick={() => returnToSummary()}>SUMMARY</button><Show when={choice() ?? parkedFile()}>{file => <div class={`details-tab file-tab ${choice() ? "active" : ""}`} title={file().path}><button class="details-tab-label" onClick={() => { if (!choice()) void selectFile(file()); }}>{file().path.split("/").pop()?.split("\\").pop()}</button><button class="details-tab-close" title="Close file" aria-label={`Close ${file().path}`} onClick={() => returnToSummary(true)}><Icon name="close" /></button></div>}</Show><PaneExpandButton pane="Changes" expanded={expandedPane() === "changes"} onToggle={() => toggleExpandedPane("changes")} /></div><Show when={!choice() || fileView() === "diff"}><div class="diff-controls"><label class="diff-wrap-toggle" title="Wrap long diff lines; turn off to scroll horizontally"><input type="checkbox" aria-label="Wrap diff lines" checked={wrapDiffLines()} onChange={event => setWrapDiffLines(event.currentTarget.checked)} />Wrap lines</label></div></Show>
           <div class="details-scroll" data-scroll-view={JSON.stringify([activePath(), selected(), choice()?.path, choice()?.target, fileView()])} ref={detailsScroll} tabIndex={0} aria-label="Changed files" onScroll={scheduleDetailsSave}>
             <Show when={selected() === "compare" && !choice() && comparison()}>{current => <div class="detail-header"><dl class="commit-facts">
                 <dt>Comparing</dt><dd>{current().head} <span class="compare-vs">since it left</span> {current().base}</dd>
