@@ -1,3 +1,4 @@
+import { parseDiffLines } from "./diffRows.ts";
 import type { NoteEntry } from "./hunkNotes";
 export type Highlight =
   | { kind: "lines"; side: "old" | "new"; startLine: number; endLine?: number | null; quote?: string | null }
@@ -62,13 +63,8 @@ export function fileHighlightRows(content: string, startLine: number, endLine?: 
 
 export function fileRangeRows(content: string, ranges: FileRange[]): Set<number> {
   if (!ranges.length || ranges.length > 100) throw new Error("Specify 1–100 file ranges");
-  const rows = numberedDiffRows(content.replace(/\r\n?/g, "\n").split("\n").map(line => ({ line, kind: "", hunkIndex: -1, oldNumber: null, newNumber: null })), "untracked");
+  const rows = parseDiffLines({ text: content.replace(/\r\n?/g, "\n") }, "untracked");
   return highlightRows(rows, ranges.map(range => ({ kind: "lines", side: "new", ...range })));
-}
-
-export function numberedDiffRows(rows: DiffRow[], target: string): DiffRow[] {
-  if (target !== "untracked" || rows.some(row => row.kind === "hunk")) return rows;
-  return rows.map((row, index) => ({ ...row, kind: "", newNumber: index < rows.length - 1 || row.line ? index + 1 : null }));
 }
 
 // Windows paths are case-insensitive; SSH and Unix repository paths retain their case.

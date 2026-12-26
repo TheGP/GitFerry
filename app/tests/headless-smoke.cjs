@@ -1796,7 +1796,7 @@ async function bridge(command, args) {
     diffRequests++;
   }
   const heldSearch = command === "repo_search" && args.offset > 0 && searchGate && args.query === searchGate.query ? searchGate : null;
-  const heldDiff = command === "repo_diff" && diffGate && args.path === diffGate.path && args.file === diffGate.file && /^staged(?::|$)/.test(args.target) ? diffGate : null;
+  const heldDiff = command === "repo_diff" && diffGate && args.path === diffGate.path && args.file === diffGate.file && (diffGate.target ? args.target === diffGate.target : /^staged(?::|$)/.test(args.target)) ? diffGate : null;
   if (heldSearch) { heldSearch.started = true; await heldSearch.promise; }
   if (command === "repo_save_file" && saveGate) {
     const gate = saveGate;
@@ -2159,6 +2159,30 @@ async function exerciseSideEditor(page, repository) {
   console.log("Side editor: repeated navigation, drafts, clean-file commits, removals and restored unborn repository markers passed");
 }
 
+async function exerciseDiffNavigation(page) {
+  const folder = makeRepo("diff-navigation");
+  fs.writeFileSync(path.join(folder, "base.txt"), "one edited\nextra\ntwo\nthree edited\n");
+  const patch = "diff --git a/example b/example\n@@ -20 +20 @@\n-original\n+replacement\n";
+  fs.writeFileSync(path.join(folder, "new.txt"), patch);
+  await openRepo(page, folder);
+  const base = '.summary-diff-card[data-path="base.txt"]';
+  await page.waitForSelector(base + ' .diff-line.deleted[data-old-line="3"]');
+  assert.equal((await page.$$(base + " .diff-line.hunk")).length, 1);
+  await openWithMenu(page, base + ' .diff-line.deleted[data-old-line="3"] .line-text');
+  await page.waitForFunction(() => document.querySelector(".editor-status > span")?.textContent === "Ln 4");
+  await openWithModifier(page, base + ' .diff-line.deleted[data-old-line="1"] .line-number');
+  await page.waitForFunction(() => document.querySelector(".editor-status > span")?.textContent === "Ln 1");
+  await click(page, ".editor-tab-close");
+  const raw = '.summary-diff-card[data-path="new.txt"]';
+  await page.waitForSelector(raw + ' .diff-line[data-new-line="4"]');
+  assert.equal(await page.$(raw + " .diff-line.hunk"), null);
+  await openWithModifier(page, raw + ' .diff-line[data-new-line="4"] .line-text');
+  await page.waitForFunction(() => document.querySelector(".editor-status > span")?.textContent === "Ln 4");
+  assert.equal(await page.$eval(".editor-input", input => input.value), patch);
+  await click(page, ".editor-tab-close");
+  await click(page, '.repo-tab:has(.tab-main[title^="diff-navigation"]) .tab-close');
+}
+
 async function exerciseComparisonBase(page) {
   const folder = path.join(sandbox, "comparison-base");
   fs.mkdirSync(folder);
@@ -2182,6 +2206,36 @@ async function exerciseComparisonBase(page) {
   await shortcut(page, "r");
   await page.waitForFunction(() => document.querySelector(".compare-main small")?.textContent.includes("1 commit"));
   assert.equal(await page.$eval(".compare-main strong", heading => heading.textContent), "feature/viewer vs origin/master", "A newer local master must not hide work that has not reached the remote");
+  // A moving comparison keeps its old rows mounted until the new patch arrives.
+  const base = git(folder, "rev-parse", "origin/master");
+  let content = "branch change\n";
+  for (const line of [1, 2]) {
+    if (line === 2) {
+      await click(page, '.summary-diff-card[data-path="viewer.txt"] .summary-open-tab');
+      await page.waitForSelector(".diff-heading");
+    }
+    const row = n => `.diff-line.added[data-new-line="${n}"] .line-text`;
+    await click(page, row(line), { button: "right" });
+    await page.waitForSelector(".file-action-popover");
+    content = `new line ${line}\n` + content;
+    fs.writeFileSync(path.join(folder, "viewer.txt"), content);
+    git(folder, "commit", "-am", "Move the reviewed line");
+    let release;
+    const gate = diffGate = { path: folder, file: "viewer.txt", target: base + ".." + git(folder, "rev-parse", "HEAD"),
+      started: false, promise: new Promise(resolve => { release = resolve; }) };
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await waitUntil(() => gate.started, "delayed comparison patch");
+      await click(page, ".file-action-popover button::-p-text(Open in side editor)");
+      assert.equal(await page.$(".editor-pane"), null, "A menu from the old revision cannot open the new revision");
+      await openWithModifier(page, row(line));
+      assert.equal(await page.$(".editor-pane"), null, "An old row cannot open a file during refresh");
+    } finally { diffGate = null; release(); }
+    await openWithMenu(page, row(line + 1));
+    await page.waitForFunction(n => document.querySelector(".editor-status > span")?.textContent === `Ln ${n}`, {}, line + 1);
+    assert.equal(await page.$eval(".editor-input", input => input.value), content);
+    await click(page, ".editor-tab-close");
+  }
   await page.locator('.repo-tab:has(.tab-main[title^="comparison-base"]) .tab-close').click();
   console.log("Comparison base: remote master wins over both stale and newer local master");
 }
@@ -2384,6 +2438,7 @@ async function main() {
   await mcp(page, "close_repository", { repository: path.join(sandbox, "message-edit") });
   await page.waitForSelector(".summary-diff-card .diff-content");
   await exerciseSideEditor(page, small);
+  await exerciseDiffNavigation(page);
   await exerciseComparisonBase(page);
   const snapshotResponses = await page.evaluate(() => {
     window.__unchangedCard = [...document.querySelectorAll(".summary-diff-card")].find(card => card.querySelector(".file-path")?.textContent === "new.txt");

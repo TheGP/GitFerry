@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { highlightRows, numberedDiffRows, repositoryKey, mcpConfiguration, snapshotDiffTarget, fileFromSnapshotDiff, fileHighlightRows, fileRangeRows, type DiffRow } from "../src/mcpNavigation.ts";
+import { highlightRows, repositoryKey, mcpConfiguration, snapshotDiffTarget, fileFromSnapshotDiff, fileHighlightRows, fileRangeRows, type DiffRow } from "../src/mcpNavigation.ts";
+import { parseDiffLines } from "../src/diffRows.ts";
 
 const rows: DiffRow[] = [
   { line: "@@ -10,2 +10,2 @@", kind: "hunk", hunkIndex: 0, oldNumber: null, newNumber: null },
@@ -35,12 +36,11 @@ test("configuration includes authenticated HTTP connection", () => {
   });
 });
 test("untracked raw rows do not number the empty tail after a final newline", () => {
-  const raw = ["hello", ""].map(line => ({ line, kind: "metadata", hunkIndex: -1, oldNumber: null, newNumber: null }));
-  const numbered = numberedDiffRows(raw, "untracked");
+  const numbered = parseDiffLines({ text: "hello\n" }, "untracked");
   assert.equal(numbered[0].newNumber, 1);
   assert.equal(numbered[1].newNumber, null);
   assert.throws(() => highlightRows(numbered, [{ kind: "lines", side: "new", startLine: 2 }]), /fully present/);
-  assert.equal(numberedDiffRows([raw[0]], "untracked")[0].newNumber, 1);
+  assert.equal(parseDiffLines({ text: "hello" }, "untracked")[0].newNumber, 1);
 });
 
 test("file snapshots include unchanged files and preserve file endings", () => {
