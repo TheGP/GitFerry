@@ -1383,15 +1383,16 @@ async function exercisePaneExpansion(page, file, text) {
   assert.equal(await page.$(".find-bar"), null);
   await page.keyboard.press("Escape");
   await page.$eval(`.editor-row:nth-child(${line})`, row => row.scrollIntoView({ block: "center" }));
+  const wrappedHeight = await page.$eval(`.editor-row:nth-child(${line - 1})`, row => row.getBoundingClientRect().height);
   await click(page, '.editor-pane button[aria-label="Expand editor pane"]');
   await page.waitForSelector(".workspace.expanded-editor");
   await fillsWorkspace(".editor-pane"); await checkDraft();
-  // Expansion restores its scroll anchor in an animation frame.
-  await page.waitForFunction(line => {
+  // Check after the preceding long line rewraps, when stale scroll offsets would jump.
+  await page.waitForFunction((line, wrappedHeight) => {
     const row = document.querySelector(`.editor-row:nth-child(${line})`);
     const r = row.getBoundingClientRect(), view = row.closest(".editor-scroll").getBoundingClientRect();
-    return r.top >= view.top && r.bottom <= view.bottom;
-  }, {}, line);
+    return row.previousElementSibling.getBoundingClientRect().height < wrappedHeight && r.top >= view.top && r.bottom <= view.bottom;
+  }, {}, line, wrappedHeight);
   await paneShortcut("2");
   assert.equal(await page.$(".workspace.pane-expanded"), null);
   await checkDraft();

@@ -131,8 +131,9 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   let alignmentFrame = 0, alignmentGutter: HTMLElement | undefined;
   const alignmentObserver = new ResizeObserver(queueAlignment);
   function queueAlignment() {
-    cancelAnimationFrame(alignmentFrame);
+    if (alignmentFrame) return;
     alignmentFrame = requestAnimationFrame(() => {
+      alignmentFrame = 0;
       const row = rowsElement?.firstElementChild;
       const gutterElement = row?.querySelector<HTMLElement>(".editor-line-number");
       const code = row?.querySelector<HTMLElement>(".editor-code"), body = rowsElement?.parentElement;
@@ -155,7 +156,9 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
       if (body.style.getPropertyValue("--editor-text-left") !== left) body.style.setProperty("--editor-text-left", left);
     });
   }
-  createEffect(() => { doc(); gutter(); props.width; shown(); queueAlignment(); });
+  // Queue wrapping before the pane's scroll anchor is restored. Waiting for
+  // ResizeObserver alone leaves the rows at their previous width for a frame.
+  createEffect(() => { doc(); gutter(); props.width; props.expanded; shown(); queueAlignment(); });
   onMount(() => alignmentObserver.observe(scroller));
   onCleanup(() => { alignmentObserver.disconnect(); cancelAnimationFrame(alignmentFrame); });
   const conflicts = createMemo(() => findConflicts(doc()?.text ?? ""));
