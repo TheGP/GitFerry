@@ -5,7 +5,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { highlightDiff } from "./diffHighlight";
-import { parseDiffLines } from "./diffRows";
+import { parseDiffLines, workingLineMapper } from "./diffRows";
 import { findCodeMoves, type CodeMove, type MoveLocation } from "./movedCode";
 import { formatCommitDate } from "./commitDate";
 import { actionStatus, describeError, operationName } from "./statusMessages";
@@ -31,7 +31,7 @@ type Repo = { refsHash?: string; path: string; name: string; branch: string; hea
 type RepoState = { refsHash?: string; branch: string; head: string | null; status: Status[]; operation?: string | null; rebaseEditPause?: boolean };
 type SearchResult = { commits: Commit[]; hasMore: boolean };
 type Details = { hash: string; subject: string; body: string; message?: string; canEditMessage?: boolean; author: string; authorEmail: string; timestamp: number; parents: string[]; files: { path: string; status: string; additions?: number | null; deletions?: number | null }[]; tree?: string; additions?: number | null; deletions?: number | null };
-type Choice = { id?: string; path: string; status: string; target: string; revision?: string; baseRevision?: string | null; branch?: string; modified?: number; additions?: number | null; deletions?: number | null };
+type Choice = { id?: string; path: string; status: string; target: string; revision?: string; workingRevision?: string; baseRevision?: string | null; branch?: string; modified?: number; additions?: number | null; deletions?: number | null };
 type Diff = { text: string; truncated: boolean; indexRevision?: string };
 type EditableFile = { content: string };
 // A question ssh asked while connecting: target is user@host for a password, the key file for a passphrase.
@@ -291,8 +291,11 @@ function DiffText(props: { value: Diff; item: Choice; working: boolean; ignoreWh
     measure();
     onCleanup(() => observer.disconnect());
   });
-  const lines = createMemo(() => parseDiffLines(props.value, props.item.target));
-  const highlighted = createMemo(() => highlightDiff(lines(), props.item.path, props.value.text.length));
+  // A moving comparison can change revisions without changing the displayed patch.
+  const text = createMemo(() => props.value.text);
+  const parseTarget = createMemo(() => props.item.target === "untracked" ? "untracked" : undefined);
+  const lines = createMemo(() => parseDiffLines({ text: text() }, parseTarget()));
+  const highlighted = createMemo(() => highlightDiff(lines(), props.item.path, text().length));
   // Rows keyed by content keep their DOM when the diff reloads; only changed lines, shifted line numbers and tokens update.
   const [rows, setRows] = createStore<(ReturnType<typeof parseDiffLines>[number] & { key: string; parts: ReturnType<typeof highlightDiff>[number] })[]>([]);
   createComputed(() => {
@@ -382,9 +385,10 @@ function DiffText(props: { value: Diff; item: Choice; working: boolean; ignoreWh
     const marks = hunkMarks().get(rows[index].hunkIndex) ?? null;
     // Solid reconciles file objects in place, so capture the revision as a string.
     const value = props.value, key = diffLoadKey(props.repoPath, props.item, props.ignoreWhitespace);
+    const workingRevision = props.item.workingRevision;
     return () => {
       // A refresh or tab switch can replace the diff while the menu is open.
-      if (contentElement.isConnected && props.value === value && key === diffLoadKey(props.repoPath, props.item, props.ignoreWhitespace))
+      if (contentElement.isConnected && props.value === value && props.item.workingRevision === workingRevision && key === diffLoadKey(props.repoPath, props.item, props.ignoreWhitespace))
         props.onOpenEditor?.(line, marks);
     };
   }
@@ -1140,8 +1144,9 @@ function App() {
       if (item.index === "?" && item.worktree === "?") return [choice(item.path, "U", "untracked", item.worktreeRevision, item.worktreeRevision)];
       if (item.index === "U" || item.worktree === "U" || ["AA", "DD"].includes(item.index + item.worktree)) return [choice(item.path, "U", "working", `${item.indexRevision ?? ""}:${item.worktreeRevision ?? ""}`, item.worktreeRevision)];
       const files: Choice[] = [];
-      if (item.worktree !== " " && item.worktree !== "?") files.push(choice(item.path, item.worktree, "working", `${item.indexRevision ?? ""}:${item.worktreeRevision ?? ""}`, item.worktreeRevision));
-      if (item.index !== " " && item.index !== "?") files.push(choice(item.path, item.index, "staged", item.indexRevision, item.worktreeRevision));
+      const workingRevision = item.worktree !== " " && item.worktree !== "?" ? `${item.indexRevision ?? ""}:${item.worktreeRevision ?? ""}` : undefined;
+      if (workingRevision) files.push(choice(item.path, item.worktree, "working", workingRevision, item.worktreeRevision));
+      if (item.index !== " " && item.index !== "?") files.push({ ...choice(item.path, item.index, "staged", item.indexRevision, item.worktreeRevision), workingRevision });
       return files;
     });
     setWorkingStore(reconcile(next, { key: "id" }));
@@ -2006,12 +2011,33 @@ function App() {
       await openEditorFile(path, item.path, line);
     } catch (cause) { setError(String(cause)); }
   }
-  function openSideEditor(item: Choice, line: number, marks: HunkMarks | null, focus = true) {
+  async function openSideEditor(item: Choice, line: number, marks: HunkMarks | null, focus = true) {
     const path = activePath();
     if (!path) return;
     const current = sideEditor();
     const commit = isWorkingTarget(item.target) ? undefined : item.target;
-    const open = () => void showSideEditor({ repo: path, path: item.path, commit, line, marks, nonce: ++sideEditorNonce, focus });
+    const nonce = ++sideEditorNonce, selection = request;
+    const { workingRevision } = item;
+    const key = diffLoadKey(path, item, false);
+    const stillCurrent = () => nonce === sideEditorNonce && activePath() === path && request === selection && sideEditor() === current
+      && item.workingRevision === workingRevision && diffLoadKey(path, item, false) === key
+      && (item.target !== "staged" || workingFiles().includes(item));
+    // Staged rows refer to the index. The editable file also includes unstaged changes.
+    if (workingRevision && !demoMode) {
+      try {
+        const patch = await loadCachedDiff(path, { ...item, target: "working", revision: workingRevision }, false);
+        if (!stillCurrent()) return;
+        const mapLines = workingLineMapper(patch);
+        line = mapLines([line])[0];
+        if (marks) marks = { added: mapLines(marks.added), removed: mapLines(marks.removed) };
+      } catch (cause) {
+        if (stillCurrent()) setError(String(cause), "Opening staged change", path);
+        return;
+      }
+    }
+    const open = () => {
+      if (stillCurrent()) void showSideEditor({ repo: path, path: item.path, commit, line, marks, nonce, focus });
+    };
     if (current && sideEditorDirty() && (current.repo !== path || current.path !== item.path || current.commit !== commit)) {
       openActionDialog({ title: `Discard unsaved edits to ${current.path}?`, submitLabel: "Discard", danger: true, fields: [], onSubmit: open });
     } else open();

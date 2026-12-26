@@ -34,3 +34,28 @@ export function parseDiffLines(value: { text: string } | null, target?: string) 
     return { line, hunkIndex: inHunk ? hunk : -1, kind, oldNumber, newNumber };
   });
 }
+
+// Map sorted index positions through the unstaged patch in one pass per list.
+// Outside hunks only the accumulated line count changes matter.
+export function workingLineMapper(patch: { text: string; truncated: boolean }) {
+  if (patch.truncated) throw new Error("The unstaged diff is too large to locate this staged line in the working file.");
+  const rows = parseDiffLines(patch);
+  return (positions: readonly number[]) => {
+    let cursor = 0, shift = 0;
+    return positions.map(line => {
+      while (cursor < rows.length) {
+        const row = rows[cursor];
+        if (row.deletionLine !== undefined && row.oldNumber !== null) {
+          if (row.oldNumber > line) break;
+          if (row.oldNumber === line) return row.deletionLine;
+          shift--;
+        } else if (row.kind === "added" && row.newNumber !== null) {
+          if (row.newNumber > line + shift) break;
+          shift++;
+        }
+        cursor++;
+      }
+      return line + shift;
+    });
+  };
+}

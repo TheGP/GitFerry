@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseDiffLines } from "../src/diffRows.ts";
+import { parseDiffLines, workingLineMapper } from "../src/diffRows.ts";
 
 test("untracked patches retain literal text and physical line numbers", () => {
   const text = "diff --git a/a b/a\n@@ -4 +20 @@\n-old\n+new\n\n@@ example\n";
@@ -16,4 +16,13 @@ test("each deletion block maps to its own replacement or next surviving line", (
   const deleted = rows.filter(row => row.kind === "deleted");
   assert.deepEqual(deleted.map(row => row.deletionLine), [9, 12, 12, 14, 40, 40]);
   assert.ok(deleted.every(row => row.newNumber === null), "Deletions still belong to the old side of the diff");
+});
+
+test("staged navigation follows unstaged insertions, replacements and deletions across hunks", () => {
+  const text = "@@ -0,0 +1,2 @@\n+first\n+second\n@@ -5,4 +7,3 @@\n before\n-old a\n-old b\n+new\n after\n@@ -20,2 +20,0 @@\n-gone\n-also gone\n";
+  const mapLines = workingLineMapper({ text, truncated: false });
+  assert.deepEqual(mapLines([1, 4, 5, 6, 7, 8, 19, 20, 21, 22, 40]), [3, 6, 7, 8, 8, 9, 20, 21, 21, 21, 39]);
+  assert.deepEqual(mapLines([6, 6, 8]), [8, 8, 9]);
+  assert.deepEqual(mapLines([]), []);
+  assert.throws(() => workingLineMapper({ text, truncated: true }), /unstaged diff is too large/);
 });
