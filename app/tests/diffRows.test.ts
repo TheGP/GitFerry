@@ -65,3 +65,25 @@ test("comments inserted into reindented blocks preserve matching code in patches
   }
   assert.deepEqual(draftLineMapper(draft.text, { text: source })([2, 4, 5, 7, 8]), [1, 2, 3, 4, 5]);
 });
+
+test("an inserted indented duplicate cannot steal the original line in a draft", () => {
+  const source = "if enabled:\n    work()\nreport()\n";
+  const draft = { text: "if enabled:\n    work()\n    report()\nreport()\n" };
+  assert.deepEqual(draftLineMapper(source, draft)([2, 3]), [2, 4]);
+  assert.deepEqual(draftLineMapper(draft.text, { text: source })([4]), [3]);
+  const patch = { text: "@@ -3 +3,2 @@\n-report()\n+    report()\n+report()\n", truncated: false };
+  assert.deepEqual(workingLineMapper(patch)([3]), [4]);
+});
+
+test("many replacement blocks share the comparison limit and retain late reindented anchors", () => {
+  const width = 120, groups = 75, end = groups * (width + 1);
+  const rows = [`@@ -1,${end + 2} +1,${end + 3} @@`];
+  for (let i = 0; i < groups; i++) {
+    for (let j = 0; j < width; j++) rows.push(`-  oldKey${j}: ${i},`);
+    for (let j = 0; j < width; j++) rows.push(`+  newKey${j}: ${i},`);
+    rows.push(`   // section ${i}`);
+  }
+  rows.push("-  commit()", "-  finish()", "+    // note", "+    commit()", "+    finish()");
+  const map = workingLineMapper({ text: rows.join("\n"), truncated: false });
+  assert.deepEqual(map([89, end, end + 1, end + 2]), [89, end, end + 2, end + 3]);
+});

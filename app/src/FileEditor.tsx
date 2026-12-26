@@ -205,13 +205,23 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
       if (id !== loadId || (keepView && dirty())) return;
       // During startup the repository can finish loading while the first file
       // read is pending. The revision watcher skips an empty editor.
-      while (!keepView && !readOnly() && props.target.content === undefined && revision !== props.revision) {
+      const initialRead = !keepView && !readOnly() && props.target.content === undefined;
+      if (initialRead && revision !== props.revision) {
         revision = props.revision;
         content = await props.load(repo, path, commit);
         if (id !== loadId) return;
       }
       loadedRevision = revision;
-      if (!keepView) { setDoc(docOf(content)); reveal(); return; }
+      if (!keepView) {
+        setDoc(docOf(content));
+        reveal();
+        // A continuously changing file must still open. After one retry, let
+        // the editor paint before catching up with the latest revision.
+        if (initialRead && revision !== props.revision) requestAnimationFrame(() => {
+          if (id === loadId && !dirty() && !saving() && !readOnly()) void load(true);
+        });
+        return;
+      }
       // A watcher can report a timestamp change without changed text. Leave native selection alone.
       if (content === doc()?.source) {
         if (revealedNonce !== props.target.nonce) reveal();

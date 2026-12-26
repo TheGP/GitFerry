@@ -9,7 +9,9 @@ export function editorChanges(before: string, after: string): EditorChange[] {
   return editorLineChanges(before ? before.split("\n") : [], after ? after.split("\n") : []);
 }
 
-export function editorLineChanges(a: string[], b: string[]): EditorChange[] {
+// Navigation compares many replacement blocks, so callers can share a work
+// limit across all of them. Exhaustion still allows matching unique anchors.
+export function editorLineChanges(a: string[], b: string[], budget = { remaining: 250_000 }): EditorChange[] {
   let prefix = 0, oldEnd = a.length, newEnd = b.length;
   while (prefix < oldEnd && prefix < newEnd && a[prefix] === b[prefix]) prefix++;
   if (prefix === oldEnd && prefix === newEnd) return [];
@@ -56,18 +58,18 @@ export function editorLineChanges(a: string[], b: string[]): EditorChange[] {
   };
   if (prefix === oldEnd || prefix === newEnd) return [range(prefix, oldEnd, prefix, newEnd)];
   const n = oldEnd - prefix, m = newEnd - prefix;
-  if (Math.abs(n - m) > 256) return fallback();
+  if (budget.remaining <= 0 || Math.abs(n - m) > 256) return fallback();
   const trace: Map<number, number>[] = [];
-  let frontier = new Map<number, number>([[1, 0]]), work = 0;
+  let frontier = new Map<number, number>([[1, 0]]);
   for (let distance = 0; distance <= Math.min(n + m, 256); distance++) {
     trace.push(new Map(frontier));
     for (let diagonal = -distance; diagonal <= distance; diagonal += 2) {
       let x = diagonal === -distance || (diagonal !== distance && (frontier.get(diagonal - 1) ?? -1) < (frontier.get(diagonal + 1) ?? -1))
         ? frontier.get(diagonal + 1) ?? 0 : (frontier.get(diagonal - 1) ?? 0) + 1;
       let y = x - diagonal;
-      while (x < n && y < m && a[prefix + x] === b[prefix + y]) { x++; y++; if (++work > 250_000) return fallback(); }
+      while (x < n && y < m && a[prefix + x] === b[prefix + y]) { x++; y++; if (--budget.remaining < 0) return fallback(); }
       frontier.set(diagonal, x);
-      if (++work > 250_000) return fallback();
+      if (--budget.remaining < 0) return fallback();
       if (x < n || y < m) continue;
       const matches: [number, number][] = [];
       for (let d = distance; d >= 0; d--) {

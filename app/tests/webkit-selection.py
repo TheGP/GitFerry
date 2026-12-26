@@ -556,12 +556,29 @@ def editor_repeated_navigation(browser):
                     page.evaluate("""next => {
                       const finish = window.finishNavigationRead;
                       window.navigationContent = next;
-                      window.navigationReadGate = next === "latest" ? null : new Promise(resolve => window.finishNavigationRead = resolve);
+                      window.navigationReadGate = new Promise(resolve => window.finishNavigationRead = resolve);
                       window.navigationRefresh(next);
                       finish();
                     }""", content)
+                # The third read is a background refresh. The user can already
+                # see the file even if the repository keeps changing.
+                page.wait_for_function("count => window.navigationReads.files === count", arg=before + 3)
+                assert editor.is_visible() and editor.input_value() == "intermediate"
+                page.evaluate("window.finishNavigationRead(); window.navigationReadGate = null")
                 page.wait_for_function("document.querySelector('.editor-input')?.value === 'latest'")
                 assert page.evaluate("window.navigationReads.files") == before + 3
+                page.evaluate("""() => {
+                  window.navigationContent = "newer";
+                  window.navigationReadGate = new Promise(resolve => window.finishNavigationRead = resolve);
+                  window.navigationRefresh("newer");
+                }""")
+                page.wait_for_function("count => window.navigationReads.files === count", arg=before + 4)
+                editor.fill("my draft")
+                page.evaluate("window.finishNavigationRead(); window.navigationReadGate = null")
+                page.evaluate("() => new Promise(resolve => requestAnimationFrame(resolve))")
+                assert editor.input_value() == "my draft"
+                editor.fill("latest")
+                page.wait_for_function("!document.querySelector('.editor-tab-close.dirty')")
             # Explicitly supplied snapshots must still replace older contents.
             page.evaluate("window.navigationReveal({commit:'snapshot',content:'snapshot one',line:1,readOnly:true})")
             page.wait_for_function("document.querySelector('.editor-input').value === 'snapshot one'")

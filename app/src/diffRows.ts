@@ -57,17 +57,27 @@ function lineMapper(blocks: EditBlock[]): LineMapper {
   });
 }
 
-// Match reindented lines before falling back to relative positions within
-// unmatched replacements. Only navigation ignores surrounding whitespace.
-function appendChanges(blocks: EditBlock[], before: string[], after: string[], offset = 0, initialShift = 0) {
-  let shift = 0;
-  for (const change of editorLineChanges(before, after)) {
-    const start = change.removed?.startLine ?? change.startLine - shift;
-    const removed = change.removed?.lines.length ?? 0;
-    const added = change.kind === "removed" ? 0 : change.endLine - change.startLine + 1;
-    blocks.push({ start: start + offset, removed, added, shift: initialShift + shift });
-    shift += added - removed;
-  }
+// Match exact lines first. Only unmatched replacements may use an indented
+// copy as a match. Both passes share one budget for the whole navigation.
+function createAlignment(blocks: EditBlock[]) {
+  const budget = { remaining: 20_000 };
+  const trim = (line: string) => line.trim();
+  return function append(before: string[], after: string[], offset = 0, initialShift = 0, exact = true) {
+    let shift = 0;
+    for (const change of editorLineChanges(before, after, budget)) {
+      const start = change.removed?.startLine ?? change.startLine - shift;
+      const removed = change.removed?.lines.length ?? 0;
+      const added = change.kind === "removed" ? 0 : change.endLine - change.startLine + 1;
+      if (exact && change.removed && added && (removed > 1 || added > 1)) {
+        const oldLines = change.removed.lines.map(trim);
+        const newLines = after.slice(change.startLine - 1, change.endLine).map(trim);
+        append(oldLines, newLines, offset + start - 1, initialShift + shift, false);
+      } else {
+        blocks.push({ start: start + offset, removed, added, shift: initialShift + shift });
+      }
+      shift += added - removed;
+    }
+  };
 }
 
 const patchMappers = new WeakMap<object, LineMapper>();
@@ -76,6 +86,7 @@ export function workingLineMapper(patch: { text: string; truncated: boolean }): 
   const cached = patchMappers.get(patch);
   if (cached) return cached;
   const blocks: EditBlock[] = [];
+  const append = createAlignment(blocks);
   const rows = parseDiffLines(patch);
   let shift = 0;
   for (let index = 0; index < rows.length;) {
@@ -84,13 +95,13 @@ export function workingLineMapper(patch: { text: string; truncated: boolean }): 
     const before: string[] = [], after: string[] = [];
     while (index < rows.length) {
       const row = rows[index];
-      if (row.kind === "deleted") before.push(row.line.slice(1).trim());
-      else if (row.kind === "added") after.push(row.line.slice(1).trim());
+      if (row.kind === "deleted") before.push(row.line.slice(1).replace(/\r$/, ""));
+      else if (row.kind === "added") after.push(row.line.slice(1).replace(/\r$/, ""));
       else if (!row.line.startsWith("\\")) break; // Git's missing-newline marker
       index++;
     }
     const start = first.oldNumber ?? (first.newNumber ?? 1) - shift;
-    if (before.length && after.length) appendChanges(blocks, before, after, start - 1, shift);
+    if (before.length && after.length) append(before, after, start - 1, shift);
     else blocks.push({ start, removed: before.length, added: after.length, shift });
     shift += after.length - before.length;
   }
@@ -105,8 +116,8 @@ export function draftLineMapper(source: string, draft: { text: string }): LineMa
   const cached = draftMappers.get(draft);
   if (cached?.source === source) return cached.map;
   const blocks: EditBlock[] = [];
-  const lines = (text: string) => text ? text.split(/\r\n?|\n/).map(line => line.trim()) : [];
-  if (source !== draft.text) appendChanges(blocks, lines(source), lines(draft.text));
+  const lines = (text: string) => text ? text.split(/\r\n?|\n/) : [];
+  if (source !== draft.text) createAlignment(blocks)(lines(source), lines(draft.text));
   const map = lineMapper(blocks);
   draftMappers.set(draft, { source, map });
   return map;

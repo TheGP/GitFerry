@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { editorChanges as changesWithRemoved } from "../src/editorChanges.ts";
+import { editorChanges as changesWithRemoved, editorLineChanges } from "../src/editorChanges.ts";
 
 // Keep assertions about current-file coordinates separate from deleted source text.
 const editorChanges = (before: string, after: string) => changesWithRemoved(before, after).map(({ startLine, endLine, kind }) => ({ startLine, endLine, kind }));
@@ -34,6 +34,16 @@ test("bounds comparisons for a completely rewritten large file", () => {
   const before = Array.from({ length: 10000 }, (_, i) => `old ${i}`).join("\n");
   const after = Array.from({ length: 12000 }, (_, i) => `new ${i}`).join("\n");
   assert.deepEqual(editorChanges(before, after), [{ startLine: 1, endLine: 12000, kind: "modified" }]);
+});
+test("exhausted comparisons still match unique lines in later blocks without restarting the search", () => {
+  const budget = { remaining: 50 };
+  const before = Array.from({ length: 10 }, (_, i) => `old ${i}`);
+  editorLineChanges(before, before.map(line => `new ${line}`), budget);
+  assert.ok(budget.remaining <= 0);
+  const remaining = budget.remaining;
+  const changes = editorLineChanges(["old", "anchor", "left"], ["new", "anchor", "right"], budget);
+  assert.equal(budget.remaining, remaining);
+  assert.deepEqual(changes.map(change => change.startLine), [1, 3]);
 });
 test("covers inserted text and keeps ranges ordered with repeated context", () => {
   // Repeated lines exercise Myers backtracking and insertion/deletion tie breaking.
