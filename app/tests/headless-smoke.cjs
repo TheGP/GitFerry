@@ -1694,6 +1694,11 @@ async function exerciseFileLinks(page) {
   await deliverFileLink(page, fileLinkUrl(path.join(root, "new.txt"), 2, 3));
   await page.waitForFunction(() => document.querySelector(".editor-input")?.selectionStart === 10);
   assert.equal(await page.$eval(".editor-input", input => input.value), "unsaved\nsecond line\n", "Same-file links retain unsaved text");
+  const linkedReads = fileReadRequests;
+  await click(page, '.summary-diff-card[data-path="new.txt"] .diff-line .line-text', { count: 2 });
+  await page.waitForFunction(() => document.querySelector(".editor-status > span")?.textContent === "Ln 1");
+  assert.equal(await page.$eval(".editor-input", input => input.value), "unsaved\nsecond line\n", "Double-clicking after a file link must preserve the draft");
+  assert.equal(fileReadRequests, linkedReads);
   assert.equal(fs.readFileSync(path.join(root, "new.txt"), "utf8"), "😀x\nsecond\n");
   await openRepo(page, nested);
   await page.waitForSelector(".editor-pane", { hidden: true });
@@ -1971,6 +1976,12 @@ async function exerciseSideEditor(page, repository) {
   assert.equal(await page.$('.editor-row:first-child.added'), null, "Unchanged context stays uncolored");
   assert.equal(await page.$$(".editor-overview-marker").then(markers => markers.length), 1, "Working editor compares with HEAD using the real agent snapshot");
   const repeatedReads = fileReadRequests;
+  const unrelated = path.join(repository, "unrelated-refresh.txt");
+  fs.writeFileSync(unrelated, "another change\n");
+  await page.waitForSelector('.summary-diff-card[data-path="unrelated-refresh.txt"]');
+  fs.unlinkSync(unrelated);
+  await page.waitForSelector('.summary-diff-card[data-path="unrelated-refresh.txt"]', { hidden: true });
+  assert.equal(fileReadRequests, repeatedReads, "Unrelated status changes must not reread the editor");
   await page.$eval(".editor-input", input => { window.__reusedEditorInput = input; });
   for (const line of [3, 2, 3]) {
     await click(page, `.summary-diff-card[data-path="base.txt"] .diff-line[data-new-line="${line}"] .line-text`, { count: 2 });

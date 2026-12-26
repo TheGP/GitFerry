@@ -103,8 +103,9 @@ async function main() {
           topicDiffGate.started = true;
           await topicDiffGate.promise;
         }
+        const indexRevision = statusByPath.get(args.path)?.[0]?.indexRevision;
         const baseline = args.path === topic && args.target.startsWith("staged:") ? baselineLabels.get(args.target["staged:".length]) : checkout.branch;
-        return { text: `diff --git a/branch-baseline.txt b/branch-baseline.txt\n--- a/branch-baseline.txt\n+++ b/branch-baseline.txt\n@@ -1,301 +1,301 @@\n-${baseline} base\n+shared staged content\n${patchContext}`, truncated: false };
+        return { text: `diff --git a/branch-baseline.txt b/branch-baseline.txt\n--- a/branch-baseline.txt\n+++ b/branch-baseline.txt\n@@ -1,301 +1,301 @@\n-${baseline} base\n+shared staged content ${indexRevision?.[0]}\n${patchContext}`, indexRevision, truncated: false };
       }
       return { text: statusByPath.has(args.path) ? "diff --git a/draft.txt b/draft.txt\n--- a/draft.txt\n+++ b/draft.txt\n@@ -1 +1 @@\n-before\n+original\n" : "", truncated: false };
     }
@@ -207,6 +208,24 @@ async function main() {
   assert.doesNotMatch(await page.$eval(".details-pane .diff-content", code => code.textContent), /topic base|main base/);
   const openFileTab = () => page.locator('.summary-open-tab[aria-label="Open branch-baseline.txt in a tab"]').click();
   const closeFileTab = () => page.locator('.details-tab-close[aria-label="Close branch-baseline.txt"]').click();
+  // Advancing a cached match must not walk every rendered node again.
+  await page.keyboard.down("Control"); await page.keyboard.press("f"); await page.keyboard.up("Control");
+  await page.locator(".find-bar input").fill("unchanged line");
+  await page.waitForFunction(() => document.querySelector(".find-count")?.textContent === "1 of 300");
+  await page.evaluate(() => {
+    const walk = document.createTreeWalker;
+    window.paneScans = 0;
+    document.createTreeWalker = function(root, ...args) {
+      if (root.matches?.(".details-pane")) window.paneScans++;
+      return walk.call(this, root, ...args);
+    };
+  });
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.$eval(".find-count", count => count.textContent), "3 of 300");
+  assert.equal(await page.evaluate(() => window.paneScans), 0);
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => { delete document.createTreeWalker; window.getSelection().removeAllRanges(); });
   const summaryScroll = await page.$eval(".details-scroll", pane => { pane.scrollTop = 3500; return pane.scrollTop; });
   assert.ok(summaryScroll > 1000, "The Summary fixture has enough lines to scroll");
   const assertSummaryScroll = async () => {
@@ -214,11 +233,14 @@ async function main() {
     assert.equal(await page.$eval(".details-scroll", pane => pane.scrollTop), summaryScroll);
   };
   await openFileTab();
-  await page.waitForSelector(".details-pane .diff-heading");
+  await waitDiff("topic-next base");
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const fileScroll = await page.$eval(".details-scroll", pane => { pane.scrollTop = 1900; return pane.scrollTop; });
+  assert.equal(fileScroll, 1900);
   await page.locator(".details-tabs .details-tab:first-child").click();
   await assertSummaryScroll();
   await page.locator(".file-tab .details-tab-label").click();
-  await page.waitForSelector(".details-pane .diff-heading");
+  await page.waitForFunction(top => document.querySelector(".file-tab.active") && document.querySelector(".details-scroll").scrollTop === top, {}, fileScroll);
   await closeFileTab();
   await assertSummaryScroll();
   await openFileTab();
@@ -255,6 +277,31 @@ async function main() {
     for (let attempt = 0; !gate.started && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(gate.started, true);
   };
+  // A second git add can happen before the first patch is read, without moving HEAD.
+  await closeFileTab();
+  const stageRevision = async digit => {
+    statusByPath.set(topic, [{ ...sameStagedFile[0], indexRevision: digit.repeat(40) }]);
+    await refresh();
+  };
+  const firstRead = holdTopicDiff();
+  await stageRevision("a");
+  await waitForRead(firstRead.gate);
+  await openFileTab();
+  await page.waitForSelector(".file-tab.active");
+  topicDiffGate = null;
+  await stageRevision("b");
+  await waitDiff("shared staged content b");
+  firstRead.release();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await stageRevision("a");
+  await waitDiff("shared staged content a");
+  await closeFileTab();
+  await waitDiff("shared staged content a");
+  await stageRevision("4");
+  await waitDiff("shared staged content 4");
+  await openFileTab();
+  await waitDiff("shared staged content 4");
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const scrollTop = await page.$eval(".details-scroll", pane => { pane.scrollTop = 4000; return pane.scrollTop; });
   assert.ok(scrollTop > 1000);
   const unrelated = holdTopicDiff();

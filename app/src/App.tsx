@@ -32,7 +32,7 @@ type RepoState = { refsHash?: string; branch: string; head: string | null; statu
 type SearchResult = { commits: Commit[]; hasMore: boolean };
 type Details = { hash: string; subject: string; body: string; message?: string; canEditMessage?: boolean; author: string; authorEmail: string; timestamp: number; parents: string[]; files: { path: string; status: string; additions?: number | null; deletions?: number | null }[]; tree?: string; additions?: number | null; deletions?: number | null };
 type Choice = { id?: string; path: string; status: string; target: string; revision?: string; baseRevision?: string | null; branch?: string; modified?: number; additions?: number | null; deletions?: number | null };
-type Diff = { text: string; truncated: boolean };
+type Diff = { text: string; truncated: boolean; indexRevision?: string };
 type EditableFile = { content: string };
 // A question ssh asked while connecting: target is user@host for a password, the key file for a passphrase.
 type SshPrompt = { id: number; kind: "password" | "passphrase" | "confirm" | "other"; target: string; text: string; error?: string | null };
@@ -578,12 +578,19 @@ function readDiff(path: string, item: Pick<Choice, "path" | "target" | "baseRevi
 function loadCachedDiff(repoPath: string, item: Choice, ignoreWhitespace: boolean): Promise<Diff> {
   if (demoMode) return Promise.resolve(demoDiff(item));
   if (isWorkingTarget(item.target) && !item.revision) return readDiff(repoPath, item, ignoreWhitespace);
+  const { target, revision } = item;
   const key = diffLoadKey(repoPath, item, ignoreWhitespace), cached = cachedDiff(key);
   if (cached) return Promise.resolve(cached);
   const pending = pendingDiffs.get(key);
+  if (pending && target === "staged" && revision && !revision.startsWith("pending:")) {
+    // A → B → A can rejoin an earlier request that Git actually read at B.
+    const pinned = { ...item };
+    return pending.then(value => value.indexRevision && value.indexRevision !== revision
+      ? readDiff(repoPath, pinned, ignoreWhitespace) : value);
+  }
   if (pending) return pending;
   const result = readDiff(repoPath, item, ignoreWhitespace)
-    .then(value => { cacheDiff(key, value); return value; }).finally(() => pendingDiffs.delete(key));
+    .then(value => { cacheDiff(key, value, target, revision); return value; }).finally(() => pendingDiffs.delete(key));
   pendingDiffs.set(key, result);
   return result;
 }
@@ -592,7 +599,9 @@ function cachedDiff(key: string): Diff | undefined {
   if (value) { diffCache.delete(key); diffCache.set(key, value); }
   return value;
 }
-function cacheDiff(key: string, value: Diff) {
+function cacheDiff(key: string, value: Diff, target: string, revision?: string) {
+  // Never cache a live index read under a different snapshot, including optimistic staging.
+  if (target === "staged" && (!revision || value.indexRevision !== revision)) return;
   const previous = diffCache.get(key);
   if (previous) { diffCacheSize -= previous.text.length; diffCache.delete(key); }
   diffCache.set(key, value);
@@ -721,6 +730,11 @@ function App() {
   const sideEditorBaselineRevision = createMemo(() => {
     const tab = sideEditorRepository();
     return JSON.stringify([tab?.head ?? null, Boolean(tab && !tab.loading && !tab.loadError)]);
+  });
+  const sideEditorRevision = createMemo(() => {
+    const tab = sideEditorRepository(), file = sideEditor()?.path;
+    const status = tab?.status.find(entry => entry.path === file);
+    return JSON.stringify([sideEditorBaselineRevision(), status]);
   });
   const [sideEditorDirty, setSideEditorDirty] = createSignal(false);
   const [sideEditorWidth, setSideEditorWidth] = createSignal(Number(localStorage.getItem("gitferry.editorWidth")) || 620);
@@ -961,7 +975,8 @@ function App() {
   createEffect(() => localStorage.setItem(whitespaceKey, String(ignoreWhitespace())));
   let request = 0;
   // The revision of the file whose diff the file tab shows; a refresh reloads it only when this changes.
-  let shownDiffRevision = "";
+  const [shownDiffRevision, setShownDiffRevision] = createSignal("");
+  let loadingDiffRevision = "";
   let loadingDiffBaseRevision: Choice["baseRevision"];
   let fileDiffBranch: string | undefined;
   const [shownDiffBaseRevision, setShownDiffBaseRevision] = createSignal<Choice["baseRevision"]>();
@@ -1634,6 +1649,7 @@ function App() {
   type SummaryPosition = { path?: string; target?: string; offset?: number; scrollTop?: number };
   type DetailsView = { repo: string; selected: string; file?: { path: string; target: string; open: boolean; scrollTop: number }; summary?: SummaryPosition };
   let pendingDetails: DetailsView | null = (() => { try { return JSON.parse(localStorage.getItem(detailsViewKey) ?? "null"); } catch { return null; } })();
+  let parkedScrollTop = 0;
   let savedSummary: Pick<DetailsView, "repo" | "selected" | "summary"> | null = null;
   // Give up restoring (and resume saving) if the saved view never comes back, e.g. its working tree is now clean.
   window.setTimeout(() => { pendingDetails = null; }, 15_000);
@@ -1677,7 +1693,7 @@ function App() {
     if (pendingDetails || !repoPath || !detailsScroll) return;
     const file = choice() ?? parkedFile();
     const view: DetailsView = { repo: repoPath, selected: selected(), summary: choice() ? savedSummaryPosition() : captureSummaryPosition(),
-      ...(file ? { file: { path: file.path, target: file.target, open: Boolean(choice()), scrollTop: choice() ? detailsScroll.scrollTop : 0 } } : {}) };
+      ...(file ? { file: { path: file.path, target: file.target, open: Boolean(choice()), scrollTop: choice() ? detailsScroll.scrollTop : parkedScrollTop } } : {}) };
     localStorage.setItem(detailsViewKey, JSON.stringify(view));
   }
   let detailsSaveTimer = 0;
@@ -1695,7 +1711,7 @@ function App() {
       savedSummary = view;
       const file = view.file && files().find(item => sameFile(item, view.file!));
       if (file && view.file!.open) { void selectFile(file, view.file!.scrollTop); return; }
-      if (file) setParkedFile(file);
+      if (file) { parkedScrollTop = view.file!.scrollTop; setParkedFile(file); }
       if (view.summary) requestAnimationFrame(() => {
         if (!choice() && savedSummaryPosition() === view.summary) restoreSummaryPosition(view.summary);
       });
@@ -1715,6 +1731,7 @@ function App() {
     cancelDiffScroll(detailsScroll);
     request++;
     batch(() => {
+      parkedScrollTop = closeFile || fileView() !== "diff" ? 0 : detailsScroll.scrollTop;
       setParkedFile(closeFile ? null : file);
       setChoice(null); setDiff(null);
       if (closeFile) resetFileInfo();
@@ -1786,7 +1803,11 @@ function App() {
     revealChangesPane();
     const path = activePath();
     if (!path) return;
-    if (!choice() && restoreScroll === undefined) savedSummary = { repo: path, selected: selected(), summary: captureSummaryPosition() };
+    if (!choice() && restoreScroll === undefined) {
+      savedSummary = { repo: path, selected: selected(), summary: captureSummaryPosition() };
+      const parked = parkedFile();
+      if (parked && sameFile(item, parked)) restoreScroll = parkedScrollTop;
+    }
     navigationArea = "files";
     const keepEditing = fileView() === "edit" && selected() === "working" && choice()?.path === item.path;
     resetFileInfo();
@@ -1807,7 +1828,9 @@ function App() {
   async function reloadFileDiff() {
     const path = activePath(), item = choice();
     // A first load still in flight shows the diff itself and reveals or restores its position; a failed one is retried.
-    if (!path || !item || (!diff() && loadingFileDiff === request && loadingDiffBaseRevision === diffBaseRevision(item.target, repo()?.head))) return;
+    if (!path || !item) return;
+    if (isWorkingTarget(item.target) && loadingFileDiff === request && loadingDiffRevision === (item.revision ?? "") &&
+        loadingDiffBaseRevision === diffBaseRevision(item.target, repo()?.head)) return;
     await loadFileDiff(path, item, result => {
       const previous = diff();
       if (choice() === item && (!previous || previous.text !== result.text || previous.truncated !== result.truncated)) preserveDiffScroll(detailsScroll, () => setDiff(result));
@@ -1820,29 +1843,31 @@ function App() {
     const baseRevision = diffBaseRevision(item.target, repo()?.head);
     const branchChanged = fileDiffBranch !== repo()?.branch;
     fileDiffBranch = repo()?.branch;
-    if (baseRevision !== loadingDiffBaseRevision) {
+    if (baseRevision !== loadingDiffBaseRevision || fresh !== item) {
       const next = fresh ?? { ...item, baseRevision, revision: undefined };
       batch(() => {
         setChoice(next);
         if (branchChanged) setDiff(null);
       });
     }
-    if (!diff() || baseRevision !== shownDiffBaseRevision() || !fresh || (fresh.revision ?? "") !== shownDiffRevision) {
+    const revision = fresh?.revision ?? "";
+    if (!diff() || !fresh || baseRevision !== shownDiffBaseRevision() || revision !== shownDiffRevision() ||
+        loadingFileDiff === request && (loadingDiffRevision !== revision || loadingDiffBaseRevision !== baseRevision)) {
       void reloadFileDiff();
     }
   }
   // A newer request (another file, commit or reload) makes an older result stale.
   async function loadFileDiff(path: string, item: Choice, show: (result: Diff) => void) {
     const revision = item.revision ?? "";
+    loadingDiffRevision = revision;
     const baseRevision = loadingDiffBaseRevision = diffBaseRevision(item.target, repo()?.head);
     fileDiffBranch = repo()?.branch;
     const id = loadingFileDiff = ++request;
     try {
       const pinned = { ...item, baseRevision };
       const result = item.target === "staged" && item.revision && !fullFile() ? await loadCachedDiff(path, pinned, ignoreWhitespace()) : demoMode ? demoDiff(item) : await readDiff(path, pinned, ignoreWhitespace(), fullFile());
-      if (id === request && activePath() === path && baseRevision === diffBaseRevision(item.target, repo()?.head)) {
-        shownDiffRevision = revision;
-        batch(() => { setShownDiffBaseRevision(baseRevision); show(result); });
+      if (id === request && activePath() === path && revision === (item.revision ?? "") && baseRevision === diffBaseRevision(item.target, repo()?.head)) {
+        batch(() => { setShownDiffRevision(revision); setShownDiffBaseRevision(baseRevision); show(result); });
       }
     } catch (cause) { if (id === request && activePath() === path) setError(String(cause), `Changes in ${item.path}`); }
     finally { if (loadingFileDiff === id) loadingFileDiff = 0; }
@@ -1850,7 +1875,7 @@ function App() {
   function showRevealedDiff(item: Choice, value: Diff, current: Repo) {
     fileDiffBranch = current.branch;
     loadingDiffBaseRevision = diffBaseRevision(item.target, current.head);
-    shownDiffRevision = item.revision ?? "";
+    setShownDiffRevision(item.revision ?? "");
     batch(() => {
       setChoice(item); setParkedFile(null); setDiff(value);
       setShownDiffBaseRevision(loadingDiffBaseRevision);
@@ -2593,9 +2618,9 @@ function App() {
       if (!item) throw new Error("The note's file is not present in this target; reread the comparison");
       setIgnoreWhitespace(false); setFullFile(fullContext); resetFileInfo();
       if (surface === "summary") {
-        cacheDiff(diffLoadKey(path, item, false), value);
+        cacheDiff(diffLoadKey(path, item, false), value, item.target, item.revision);
         setSummaryDiffs(previous => ({ ...previous, [summaryKey(item)]: true }));
-        setChoice(null); setParkedFile(item); setDiff(null);
+        parkedScrollTop = 0; setChoice(null); setParkedFile(item); setDiff(null);
       } else showRevealedDiff(item, value, current);
       await refreshHunkNotes(path);
       for (let attempt = 0; attempt < 90; attempt++) {
@@ -3397,7 +3422,7 @@ ${details()!.body.trimEnd()}` : ""}</pre><Show when={details()!.canEditMessage &
               <Show when={fileView() === "diff"}>
                 <Show when={selected() === "working"}><div class="file-actions"><Show when={choice()?.target === "staged"} fallback={<button disabled={actionBusy()} onClick={() => void runAction({ kind: "stage_file", value: { path: choice()!.path } })}>{choice()?.target === "working" && choice()?.status === "U" ? "Mark resolved" : "Stage file"}</button>}><button disabled={actionBusy()} onClick={() => void runAction({ kind: "unstage_file", value: { path: choice()!.path } })}>Unstage file</button></Show><Show when={choice()?.target === "working" && choice()?.status !== "U"}><button class="danger" disabled={actionBusy()} onClick={() => void runAction({ kind: "discard_file", value: { path: choice()!.path } }, `Discard changes to ${choice()!.path}?`)}>Discard changes</button></Show></div></Show>
                 <Show when={choice()?.target === "working" && choice()?.status === "U"}><div class="diff-filter-note">Conflicted file. Edit the file or choose a side in the conflict panel, then mark it resolved.</div></Show>
-                <Show when={ignoreWhitespace() && choice()?.target !== "untracked"}><div class="diff-filter-note">{whitespaceNote()}</div></Show><Show when={fullFile() && !ignoreWhitespace() && selected() === "working" && choice()?.target !== "untracked" && choice()?.target !== "tracked"}><div class="diff-filter-note">Hunk and line staging is off in full-file view. Double-click code to edit it in the side editor.</div></Show><Show when={diff()} fallback={<div class="empty-note">Loading diff…</div>}>{current => <DiffText value={current()} item={choice()!} scrollRoot={detailsScroll} working={selected() === "working"} ignoreWhitespace={ignoreWhitespace()} fullContext={fullFile()} actionBusy={actionBusy() || shownDiffBaseRevision() !== diffBaseRevision(choice()?.target ?? "", repo()?.head)} repoPath={repo()!.path} aiRows={mcpHighlight(choice())?.text === current().text ? mcpHighlight(choice())?.rows : undefined} moves={codeMoves()} onMove={jumpToMovedCode} onSelection={setDiffSelection} onOpenEditor={expandedPane() === "changes" ? undefined : (line, marks) => openSideEditor(choice()!, line, marks, false)} onAction={(operation, confirmation) => void runAction(operation, confirmation)} />}</Show>
+                <Show when={ignoreWhitespace() && choice()?.target !== "untracked"}><div class="diff-filter-note">{whitespaceNote()}</div></Show><Show when={fullFile() && !ignoreWhitespace() && selected() === "working" && choice()?.target !== "untracked" && choice()?.target !== "tracked"}><div class="diff-filter-note">Hunk and line staging is off in full-file view. Double-click code to edit it in the side editor.</div></Show><Show when={diff()} fallback={<div class="empty-note">Loading diff…</div>}>{current => <DiffText value={current()} item={choice()!} scrollRoot={detailsScroll} working={selected() === "working"} ignoreWhitespace={ignoreWhitespace()} fullContext={fullFile()} actionBusy={actionBusy() || shownDiffRevision() !== (choice()?.revision ?? "") || shownDiffBaseRevision() !== diffBaseRevision(choice()?.target ?? "", repo()?.head)} repoPath={repo()!.path} aiRows={mcpHighlight(choice())?.text === current().text ? mcpHighlight(choice())?.rows : undefined} moves={codeMoves()} onMove={jumpToMovedCode} onSelection={setDiffSelection} onOpenEditor={expandedPane() === "changes" ? undefined : (line, marks) => openSideEditor(choice()!, line, marks, false)} onAction={(operation, confirmation) => void runAction(operation, confirmation)} />}</Show>
               </Show>
               <Show when={fileView() === "edit" && selected() === "working"}><div class="file-edit-view"><Show when={activeFileDraft()} fallback={<div class="empty-note">{fileEditError() || (fileEditLoading() ? "Loading file…" : "No editable file loaded")}</div>}>{draft => <><div class="file-edit-toolbar"><span>{draft().stageOnSave ? "Saving stages the whole file" : "Edits remain unstaged until you stage them"}</span><button disabled={fileEditSaving()} onClick={discardEditedFile}>Cancel</button><button class="file-edit-save" disabled={fileEditSaving() || draft().text === draft().original} onClick={() => void saveEditedFile()}>{fileEditSaving() ? "Saving…" : "Save · Ctrl+S"}</button></div><Show when={fileEditError()}>{message => <div class="file-edit-error" title={message()}>{describeError(message()).summary}</div>}</Show><textarea class="file-edit-textarea" aria-label={`Edit ${draft().path}`} spellcheck={false} disabled={fileEditSaving()} value={draft().text} onInput={event => setFileDraft(current => current ? { ...current, text: event.currentTarget.value } : current)} onKeyDown={event => { if (event.key === "Tab") { event.preventDefault(); const input = event.currentTarget; const start = input.selectionStart; const end = input.selectionEnd; input.setRangeText("  ", start, end, "end"); setFileDraft(current => current ? { ...current, text: input.value } : current); } }} /></>}</Show></div></Show>
               <Show when={fileView() === "history"}><div class="file-inspection"><div class="file-inspection-heading">File history · {inspectRevision().slice(0, 8)}</div><Show when={fileInfoError()}>{message => <div class="empty-note" title={message()}>{describeError(message()).summary}</div>}</Show><Show when={fileHistory()} fallback={<div class="empty-note">{fileInfoLoading() ? "Loading file history…" : "No file history loaded"}</div>}>{history => <><For each={history().commits}>{entry => <button class="file-history-row" title={`${entry.path} · ${entry.hash}`} onClick={() => void openHistoryCommit(entry)}><span class="file-history-subject">{entry.subject}</span><span class="file-history-meta">{entry.author} · {new Date(entry.timestamp * 1000).toLocaleDateString()} · {entry.hash.slice(0, 8)}</span></button>}</For><Show when={!history().commits.length && !fileInfoLoading()}><div class="empty-note">No committed history for this file.</div></Show><Show when={history().hasMore}><button class="load-more" disabled={fileInfoLoading()} onClick={() => void loadFileHistory(history().commits.length)}>{fileInfoLoading() ? "Loading…" : "Load more history"}</button></Show></>}</Show></div></Show>
@@ -3407,7 +3432,7 @@ ${details()!.body.trimEnd()}` : ""}</pre><Show when={details()!.canEditMessage &
         </section>
       </Show>
     </Show>
-        <Show when={sideEditor()}>{target => <FileEditor target={target()} externalEditorLabel={editorOptions.find(option => option.id === editor())?.label ?? "editor"} onOpenExternal={openEditorFile} active={sideEditorVisible()} conflicted={target().repo === activePath() && !target().commit && conflicts().some(item => item.path === target().path)} onMarkResolved={remaining => void runAction({ kind: "stage_file", value: { path: target().path } }, remaining ? `${target().path} still has ${remaining} conflict${remaining === 1 ? "" : "s"}. Mark it resolved anyway?` : undefined)} revision={sideEditorRepository()} width={sideEditorWidth()} expanded={expandedPane() === "editor"} onToggleExpand={() => toggleExpandedPane("editor")} baselineRevision={sideEditorBaselineRevision()} loadBaseline={readEditorBaseline} load={readSideEditorFile} save={saveSideEditorFile} onDirty={setSideEditorDirty} onClose={closeSideEditor} onClearAnnotation={() => { fileAnnotations.delete(annotationKey(target().repo, target().path, target().commit)); setSideEditor(current => current && { ...current, annotation: undefined, annotationContent: undefined }); }} onResize={event => startResize("editor", event)} />}</Show>
+        <Show when={sideEditor()}>{target => <FileEditor target={target()} externalEditorLabel={editorOptions.find(option => option.id === editor())?.label ?? "editor"} onOpenExternal={openEditorFile} active={sideEditorVisible()} conflicted={target().repo === activePath() && !target().commit && conflicts().some(item => item.path === target().path)} onMarkResolved={remaining => void runAction({ kind: "stage_file", value: { path: target().path } }, remaining ? `${target().path} still has ${remaining} conflict${remaining === 1 ? "" : "s"}. Mark it resolved anyway?` : undefined)} revision={sideEditorRevision()} width={sideEditorWidth()} expanded={expandedPane() === "editor"} onToggleExpand={() => toggleExpandedPane("editor")} baselineRevision={sideEditorBaselineRevision()} loadBaseline={readEditorBaseline} load={readSideEditorFile} save={saveSideEditorFile} onDirty={setSideEditorDirty} onClose={closeSideEditor} onClearAnnotation={() => { fileAnnotations.delete(annotationKey(target().repo, target().path, target().commit)); setSideEditor(current => current && { ...current, annotation: undefined, annotationContent: undefined }); }} onResize={event => startResize("editor", event)} />}</Show>
     </main>
     <footer class="statusbar"><span><span class="connection-dot" /> {repo()?.path ?? "Ready"}</span><span class="statusbar-right"><Show when={notice() && !actionBusy()} fallback={<>{actionBusy() ? actionMessage() : repo()?.loading ? `Opening ${repo()?.name}…` : searchBusy() ? "Searching commits…" : busy() ? loadingStatus() : repo()?.loadError ? "Repository unavailable" : "Ready"}</>}><span class="notice-bar" title={notice()}>{notice().split("\n").find(line => line.trim()) ?? notice()}</span></Show> <i /> GITFERRY {version}</span></footer>
     <Show when={actionDialog()}>{current => <div class="modal-backdrop" onClick={() => setActionDialog(null)}><div class="action-dialog" role="dialog" aria-modal="true" aria-label={current().title} onClick={event => event.stopPropagation()}>

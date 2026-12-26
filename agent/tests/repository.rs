@@ -39,7 +39,12 @@ fn staged_diff_uses_its_requested_base_after_head_moves() {
     git(root, &["commit", "-qam", "Second"]);
     std::fs::write(root.join("file.txt"), "index version\n").unwrap();
     git(root, &["add", "file.txt"]);
-    let expected = diff(path, &format!("staged:{base}"), "file.txt").unwrap().text;
+    let pinned = diff(path, &format!("staged:{base}"), "file.txt").unwrap();
+    assert_eq!(pinned.index_revision, Some(git(root, &["rev-parse", ":file.txt"])));
+    let expected = pinned.text;
+    let head = git(root, &["rev-parse", "HEAD"]);
+    let live = diff(path, "staged", "file.txt").unwrap();
+    assert_eq!(diff(path, &format!("staged:{head}"), "file.txt").unwrap().text, live.text);
     assert!(expected.contains("-first base\n+index version"));
     assert!(diff(path, "staged", "file.txt").unwrap().text.contains("-second base\n+index version"));
     assert!(diff(path, "staged:HEAD", "file.txt").is_err());

@@ -11,6 +11,7 @@ export function FindBar(props: { activePane: () => FindPane }) {
   const [matches, setMatches] = createSignal<PageMatch[]>([]), [index, setIndex] = createSignal(0), [rects, setRects] = createSignal<MatchRect[]>([]);
   let input!: HTMLInputElement, origin: HTMLElement | null = null, originOffset = 0;
   let timer: ReturnType<typeof setTimeout> | undefined, frame = 0;
+  let indexedRoot: HTMLElement | null = null;
   const selected = () => matches()[index()];
   const draw = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => setRects(open() && selected() ? pageMatchRects(selected()) : [])); };
   function reveal() {
@@ -20,9 +21,10 @@ export function FindBar(props: { activePane: () => FindPane }) {
     input?.focus({ preventScroll: true });
   }
   function refresh(navigate = false) {
-    clearTimeout(timer);
+    clearTimeout(timer); timer = undefined;
     if (!open()) return;
     const root = scopeRoot(), previous = selected(), next = root ? pageMatches(root, query()) : [];
+    indexedRoot = root;
     const kept = previous ? next.findIndex(item => item.surface.anchor === previous.surface.anchor && item.start === previous.start && item.end === previous.end) : -1;
     const nearby = next.findIndex(item => item.surface.anchor === origin && item.start >= originOffset);
     setMatches(next); setIndex(navigate ? Math.max(0, nearby) : kept >= 0 ? kept : Math.min(index(), Math.max(0, next.length - 1)));
@@ -30,15 +32,15 @@ export function FindBar(props: { activePane: () => FindPane }) {
     draw();
   }
   function move(direction: number) {
-    refresh();
+    if (timer !== undefined) refresh();
     if (matches().length) { setIndex(value => (value + direction + matches().length) % matches().length); reveal(); draw(); }
   }
   function close() {
-    refresh();
+    if (timer !== undefined) refresh();
     const match = selected();
     const previousFocus = origin;
-    origin = null;
-    setOpen(false); setRects([]); clearTimeout(timer);
+    origin = null; indexedRoot = null;
+    setOpen(false); setRects([]); setMatches([]); clearTimeout(timer);
     if (match) selectPageMatch(match);
     if (match?.surface.input) match.surface.input.focus({ preventScroll: true });
     else if (!match && previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
@@ -71,10 +73,13 @@ export function FindBar(props: { activePane: () => FindPane }) {
     };
     const changed = () => { if (open()) { clearTimeout(timer); timer = setTimeout(() => refresh(), 80); } };
     const observer = new MutationObserver(records => {
-      if (records.some(record => !findIgnored(record.target) && !(record.type === "childList" && [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)].every(findIgnored)))) changed();
+      if (!open()) return;
+      const root = scopeRoot();
+      if (root !== indexedRoot || root && records.some(record => root.contains(record.target) ||
+        record.type === "attributes" && record.target.contains(root))) changed();
     });
     observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["class", "style", "hidden"] });
-    const edited = (event: Event) => { if (!findIgnored(event.target as Node)) changed(); };
+    const edited = (event: Event) => { if (open() && scopeRoot()?.contains(event.target as Node)) changed(); };
     window.addEventListener("keydown", keys, true); window.addEventListener("scroll", draw, true); window.addEventListener("resize", draw); document.addEventListener("input", edited, true);
     onCleanup(() => { observer.disconnect(); clearTimeout(timer); cancelAnimationFrame(frame); window.removeEventListener("keydown", keys, true); window.removeEventListener("scroll", draw, true); window.removeEventListener("resize", draw); document.removeEventListener("input", edited, true); });
   });

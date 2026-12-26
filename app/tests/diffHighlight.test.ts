@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { changedWordRanges, highlightDiff, highlightFileLines, type DiffRow, type HighlightPart, type WordRange } from "../src/diffHighlight.ts";
+import { createBlockComparison, renderEditorFile, changedWordRanges, highlightDiff, highlightFileLines, type DiffRow, type HighlightPart, type WordRange } from "../src/diffHighlight.ts";
 
 const hunk = (line: string): DiffRow => ({ line, kind: "hunk", hunkIndex: 0 });
 const deleted = (code: string): DiffRow => ({ line: `-${code}`, kind: "deleted", hunkIndex: 0 });
@@ -73,6 +73,9 @@ test("pairs positional arguments with the matching named properties", () => {
   const keys = ["icons", "backgroundImage", "titleElement", "overlayPanel", "excludedCaption"];
   const positional = values.map(value => `    ${value},`);
   const named = ["    {", ...values.map((value, index) => `        ${keys[index]}: ${value},`), "    },"];
+  const words = createBlockComparison()(positional, named);
+  assert.equal(words.removed.size, 0);
+  assert.deepEqual([...words.added].map(([line, ranges]) => ranges.map(range => named[line].slice(range.start, range.end)).join("")), keys.map(key => key + ": "));
   const args = [hunk("@@ -1,5 +1,7 @@"), ...positional.map(deleted), ...named.map(added)];
   const parts = highlightDiff(args, "widget.ts", 1000);
   assert.deepEqual(parts.map(changedText), ["", ...values.map(() => ""), "", ...keys.map(key => `${key}: `), ""]);
@@ -133,4 +136,13 @@ test("word highlights safely escape plain files and preserve indentation and emp
   assert.equal(html[1], "");
   assert.equal(html[2], "&lt;文件&gt; &amp; 😀");
   assert.deepEqual(highlightFileLines("", "empty.ts"), [""]);
+});
+
+test("incremental editor rendering preserves shifted rows, refreshed word ranges and escaped text", () => {
+  let file = renderEditorFile("const x = 1;\nreturn x;\n", "sample.ts", new Map());
+  for (const text of ["const x = 2;\nreturn x;\n", "// <new>\nconst x = 2;\nreturn x;\n", "return x;", ""]) {
+    const words = new Map([[0, [{ start: 0, end: 2 }]]]);
+    file = renderEditorFile(text, "sample.ts", words, file);
+    assert.deepEqual(file.html, highlightFileLines(text, "sample.ts", words));
+  }
 });

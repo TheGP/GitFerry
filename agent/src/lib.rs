@@ -654,7 +654,7 @@ fn status(repo: &Path) -> Result<Vec<StatusEntry>, String> {
                 "--cached",
                 "--raw",
                 "--no-renames",
-                "--abbrev=40",
+                "--no-abbrev",
                 "-z",
             ],
         ) {
@@ -1898,8 +1898,13 @@ pub fn diff_with_context(
 ) -> Result<DiffResult, String> {
     let root = repo_root(path)?;
     let literal_file = literal_path(file)?;
+    let include_index = target.starts_with("staged:") || target == "staged-file";
     let run_diff = |args: &[&str]| {
         let mut args = args.to_vec();
+        if include_index {
+            // Read the index id atomically with the patch. A separate status read can race git add.
+            args.splice(1..1, ["--raw", "--no-abbrev", "-z", "--patch"]);
+        }
         // These bytes are also used for staging and exact file snapshots.
         args.insert(1, "--no-textconv");
         if ignore_whitespace {
@@ -1943,6 +1948,7 @@ pub fn diff_with_context(
             let truncated = bytes.len() > MAX_DIFF_BYTES;
             let preview = &bytes[..bytes.len().min(MAX_DIFF_BYTES)];
             return Ok(DiffResult {
+                index_revision: None,
                 text: if preview.contains(&0) {
                     "Binary file".to_string()
                 } else {
@@ -1997,9 +2003,22 @@ pub fn diff_with_context(
         }
         _ => return Err("Invalid diff target".to_string()),
     };
-    let truncated = output.stdout.len() > MAX_DIFF_BYTES;
+    let mut patch = output.stdout.as_slice();
+    let mut index_revision = None;
+    if include_index && !patch.is_empty() {
+        // --raw -z --patch separates the raw records from the normal patch with two NULs.
+        let end = patch.windows(2).position(|pair| pair == [0, 0])
+            .ok_or("Missing staged diff header")?;
+        let mut fields = patch[..end].split(|byte| *byte == 0);
+        if let (Some(header), Some(_), None) = (fields.next(), fields.next(), fields.next()) {
+            index_revision = text(header).split_whitespace().nth(3).map(str::to_owned);
+        }
+        patch = &patch[end + 2..];
+    }
+    let truncated = patch.len() > MAX_DIFF_BYTES;
     Ok(DiffResult {
-        text: text(&output.stdout[..output.stdout.len().min(MAX_DIFF_BYTES)]),
+        index_revision,
+        text: text(&patch[..patch.len().min(MAX_DIFF_BYTES)]),
         truncated,
     })
 }

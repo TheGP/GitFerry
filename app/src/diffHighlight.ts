@@ -179,18 +179,39 @@ export function highlightFileLines(text: string, path: string, changed?: Map<num
   }).join(""));
 }
 
-export function highlightDiff(rows: DiffRow[], path: string, diffLength: number): HighlightPart[][] {
-  const changed = new Map<number, WordRange[]>();
+export type RenderedFile = { path: string; source: string[]; html: string[]; words: Map<number, WordRange[]> };
+
+export function renderEditorFile(text: string, path: string, words: Map<number, WordRange[]>, previous?: RenderedFile): RenderedFile {
+  const source = text.split("\n");
+  if (!previous || previous.path !== path) return { path, source, words, html: highlightFileLines(text, path, words) };
+  const same = (i: number, j: number) => {
+    if (source[i] !== previous.source[j]) return false;
+    const a = words.get(i), b = previous.words.get(j);
+    return a === b || (a?.length ?? 0) === (b?.length ?? 0) &&
+      (!a?.length || a.every(({ start, end }, k) => start === b?.[k].start && end === b[k].end));
+  };
+  let start = 0, stop = source.length, oldStop = previous.source.length;
+  while (start < stop && start < oldStop && same(start, start)) start++;
+  while (stop > start && oldStop > start && same(stop - 1, oldStop - 1)) { stop--; oldStop--; }
+  const html = previous.html.slice(0, start);
+  if (start < stop) {
+    const ranges = new Map<number, WordRange[]>();
+    for (let i = start; i < stop; i++) {
+      const row = words.get(i);
+      if (row?.length) ranges.set(i - start, row);
+    }
+    const chunk = source.slice(start, stop).join("\n");
+    const changed = highlightFileLines(chunk, text.length <= 400_000 ? path : "", ranges);
+    for (const row of changed) html.push(row);
+  }
+  return { path, source, words, html: html.concat(previous.html.slice(oldStop)) };
+}
+
+/** Both views share the same alignment and a bounded amount of work per document. */
+export function createBlockComparison() {
   let alignmentBudget = LINE_ALIGNMENT_BUDGET;
-  for (let index = 0; diffLength <= 180_000 && index < rows.length;) {
-    if (rows[index].kind !== "deleted") { index++; continue; }
-    const start = index;
-    while (rows[index]?.kind === "deleted") index++;
-    const added = index;
-    while (rows[index]?.kind === "added") index++;
-    if (index === added) continue;
-    const before = rows.slice(start, added).map(codeFor);
-    const after = rows.slice(added, index).map(codeFor);
+  return (before: string[], after: string[]) => {
+    const removed = new Map<number, WordRange[]>(), added = new Map<number, WordRange[]>();
     const pairCount = before.length * after.length;
     // Token work grows with the product of the two blocks' lengths.
     const cost = before.reduce((total, line) => total + line.length + 1, 0) * after.reduce((total, line) => total + line.length + 1, 0);
@@ -206,9 +227,30 @@ export function highlightDiff(rows: DiffRow[], path: string, diffLength: number)
       const [oldRanges, newRanges] = changedWordRanges(oldCode, newCode);
       // Keep indentation in the rendered line without drawing a word highlight across it.
       const oldIndent = oldCode.length - oldCode.trimStart().length, newIndent = newCode.length - newCode.trimStart().length;
-      changed.set(start + oldIndex, oldRanges.filter(range => range.start >= oldIndent));
-      changed.set(added + newIndex, newRanges.filter(range => range.start >= newIndent));
+      const oldWords = oldRanges.filter(range => range.start >= oldIndent);
+      const newWords = newRanges.filter(range => range.start >= newIndent);
+      if (oldWords.length) removed.set(oldIndex, oldWords);
+      if (newWords.length) added.set(newIndex, newWords);
     }
+    return { removed, added };
+  };
+}
+
+export function highlightDiff(rows: DiffRow[], path: string, diffLength: number): HighlightPart[][] {
+  const changed = new Map<number, WordRange[]>();
+  const compareBlock = createBlockComparison();
+  for (let index = 0; diffLength <= 180_000 && index < rows.length;) {
+    if (rows[index].kind !== "deleted") { index++; continue; }
+    const start = index;
+    while (rows[index]?.kind === "deleted") index++;
+    const added = index;
+    while (rows[index]?.kind === "added") index++;
+    if (index === added) continue;
+    const before = rows.slice(start, added).map(codeFor);
+    const after = rows.slice(added, index).map(codeFor);
+    const ranges = compareBlock(before, after);
+    ranges.removed.forEach((words, line) => changed.set(start + line, words));
+    ranges.added.forEach((words, line) => changed.set(added + line, words));
   }
   const grammar = grammarFor(path);
   const colorize = diffLength <= 180_000;

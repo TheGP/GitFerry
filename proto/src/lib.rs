@@ -152,6 +152,9 @@ pub struct ChangedFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffResult {
+    /// Index object read by the same Git process that produced a staged patch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_revision: Option<String>,
     pub text: String,
     pub truncated: bool,
 }

@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show } from "solid-js";
 import { repositoryKey, type FileRange } from "./mcpNavigation";
-import { changedWordRanges, highlightFileLines, type WordRange } from "./diffHighlight";
+import { createBlockComparison, highlightFileLines, renderEditorFile, type RenderedFile, type WordRange } from "./diffHighlight";
 import { describeError } from "./statusMessages";
 import { filePosition } from "./fileLinks";
 import "./fileEditor.css";
@@ -64,18 +64,20 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   const changeHighlights = createMemo(() => {
     const added = new Map<number, WordRange[]>(), removed = new Map<number, Map<number, WordRange[]>>();
     const current = (doc()?.text ?? "").split("\n");
+    const compareBlock = createBlockComparison();
     let wordBudget = 180_000;
     for (const change of changes()) {
       if (change.kind === "removed") continue;
-      const oldWords = new Map<number, WordRange[]>();
-      for (let line = change.startLine; line <= change.endLine; line++) {
-        const old = change.removed?.lines[line - change.startLine], text = current[line - 1];
-        let before: WordRange[] = [], after: WordRange[] = [];
-        if (old !== undefined && (wordBudget -= old.length + text.length) >= 0) [before, after] = changedWordRanges(old, text);
-        added.set(line - 1, after);
-        if (before.length) oldWords.set(line - change.startLine, before);
-      }
-      if (change.removed) removed.set(change.removed.startLine, oldWords);
+      const start = change.startLine - 1;
+      for (let index = start; index < change.endLine; index++) added.set(index, []);
+      if (!change.removed || wordBudget <= 0) continue;
+      const before = change.removed.lines, after = current.slice(start, change.endLine);
+      for (const line of before) wordBudget -= line.length;
+      for (const line of after) wordBudget -= line.length;
+      if (wordBudget < 0) continue;
+      const words = compareBlock(before, after);
+      words.added.forEach((ranges, line) => added.set(start + line, ranges));
+      removed.set(change.removed.startLine, words.removed);
     }
     return { added, removed };
   });
@@ -109,7 +111,17 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   const dirty = createMemo(() => { const current = doc(); return Boolean(current && current.text !== current.original); });
   createEffect(() => props.onDirty(dirty()));
   onCleanup(() => props.onDirty(false));
-  const lines = createMemo(() => highlightFileLines(doc()?.text ?? "", props.target.path, changeHighlights().added));
+  // Keep the syntax layer in lockstep with the textarea while typing. Reuse unchanged
+  // rows immediately and reconcile multiline syntax once the user pauses.
+  const [typing, setTyping] = createSignal(false);
+  let syntaxTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(syntaxTimer));
+  const rendered = createMemo<RenderedFile | undefined>(previous => {
+    const current = doc();
+    if (!current) return;
+    return renderEditorFile(current.text, props.target.path, changeHighlights().added, typing() ? previous : undefined);
+  });
+  const lines = () => rendered()?.html ?? [];
   const gutter = createMemo(() => `${String(lines().length).length + 3}ch`);
   const fileName = () => props.target.path.split(/[\\/]/).pop() ?? props.target.path;
   const readOnly = () => Boolean(props.target.commit) || props.target.readOnly === true;
@@ -260,7 +272,9 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   // from reloading the same document or baseline when only the requested line changed.
   createEffect(on(createMemo(() => `${targetIdentity()}\u0000${props.target.content === undefined ? "" : props.target.nonce}`), () => {
     const identity = targetIdentity();
-    if (props.target.preserveBuffer && loadedIdentity === identity && doc()) return;
+    // Link navigation supplies content, while double-clicks only supply a position.
+    // Switching between them must never replace a dirty buffer for the same document.
+    if (loadedIdentity === identity && doc() && (dirty() || props.target.preserveBuffer)) return;
     loadedIdentity = identity;
     clearTimeout(navigationTimer); setNavigationLine(null);
     setDoc(null); setMarks(null); setRemovedStart(null); void load(false);
@@ -308,8 +322,10 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
 
   function updateCaret() {
     const text = doc()?.text ?? "";
+    // Reading native selectionStart for every preceding newline can force repeated layout.
+    const offset = pendingCaret ?? input.selectionStart;
     let line = 0;
-    for (let index = text.indexOf("\n"); index >= 0 && index < (pendingCaret ?? input.selectionStart); index = text.indexOf("\n", index + 1)) line++;
+    for (let index = text.indexOf("\n"); index >= 0 && index < offset; index = text.indexOf("\n", index + 1)) line++;
     setCaretLine(line);
   }
   const onSelectionChange = () => { if (document.activeElement === input) updateCaret(); };
@@ -542,6 +558,11 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
             <textarea class="editor-input" ref={input} aria-label={`Edit ${props.target.path}`} spellcheck={false} autocapitalize="off" autocomplete="off" wrap="soft" rows={1} cols={1} readOnly={saving() || readOnly()} onPointerDown={() => { pendingCaret = null; caretInteraction++; revealedNonce = props.target.nonce; }} value={doc()?.text ?? ""} onInput={event => {
               const text = event.currentTarget.value;
               const before = lines().length;
+              if (text.length > 12_000) {
+                clearTimeout(syntaxTimer);
+                setTyping(true);
+                syntaxTimer = setTimeout(() => setTyping(false), 300);
+              }
               setDoc(value => value && { ...value, text });
               // Added or removed lines shift the highlighted hunk off its lines.
               if (lines().length !== before) setMarks(null);
