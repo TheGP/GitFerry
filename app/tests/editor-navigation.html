@@ -91,7 +91,7 @@
     },
     save: async () => { window.navigationEffects.saves++; throw new Error("Navigation must never save a file"); },
     onOpenExternal: async () => { window.navigationEffects.external++; throw new Error("Navigation must stay in GitFerry"); },
-    onDirty: () => {}, onClose: () => {}, onClearAnnotation: () => {}, onResize: () => {}, onMarkResolved: () => {},
+    onDraft: () => {}, onClose: () => {}, onClearAnnotation: () => {}, onResize: () => {}, onMarkResolved: () => {},
   }), document.getElementById("editor-fixture"));
 </script>
 </body>

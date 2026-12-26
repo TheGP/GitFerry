@@ -2204,6 +2204,25 @@ async function exerciseDiffNavigation(page) {
   await page.waitForFunction(() => document.querySelector(".editor-status > span")?.textContent === "Ln 2");
   assert.equal(fileReadRequests, reads);
   assert.equal(await page.$eval(".editor-input", input => input.value), working + "draft");
+  // A newer working file must not move navigation inside the retained draft.
+  const newer = "inserted on disk\n" + working;
+  fs.writeFileSync(path.join(folder, "base.txt"), newer);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const unstaged = base + '[data-target="working"] .diff-line.added[data-new-line="1"] .line-text';
+  await page.waitForFunction(selector => document.querySelector(selector)?.textContent.includes("inserted on disk"), {}, unstaged);
+  await openWithMenu(page, staged);
+  await page.waitForFunction(() => document.querySelector(".editor-status > span")?.textContent === "Ln 5");
+  assert.equal(await page.$eval(".editor-input", input => input.value), working + "draft");
+  const mappedReads = diffRequests;
+  await page.$eval(".editor-input", input => { input.focus(); input.setSelectionRange(0, 0); });
+  await page.keyboard.type("draft header");
+  await page.keyboard.press("Enter");
+  await openWithModifier(page, staged);
+  await page.waitForFunction(() => document.querySelector(".editor-status > span")?.textContent === "Ln 6");
+  assert.equal(diffRequests, mappedReads, "Draft edits reuse the pinned staged source");
+  assert.equal(fileReadRequests, reads, "Staged navigation does not reload a dirty editor");
+  assert.equal(await page.$eval(".editor-input", input => input.value), "draft header\n" + working + "draft");
+  assert.equal(fs.readFileSync(path.join(folder, "base.txt"), "utf8"), newer);
   await page.locator(".editor-input").fill(working);
   await click(page, ".editor-tab-close");
   await click(page, '.repo-tab:has(.tab-main[title^="diff-navigation"]) .tab-close');

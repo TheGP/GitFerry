@@ -13,6 +13,7 @@ export type HunkMarks = { added: number[]; removed: number[] };
 /** What to open: a file, the line to put the caret on and optionally the hunk to highlight. Without `commit` it is the
  * editable working-tree file; with it, the file as of that diff target (a commit or a comparison), read-only. */
 export type EditorTarget = { repo: string; path: string; commit?: string; line: number; column?: number; flash?: boolean; preserveBuffer?: boolean; marks: HunkMarks | null; nonce: number; focus?: boolean; readOnly?: boolean; revisionLabel?: string; content?: string; annotationContent?: string; annotation?: { startLine: number; endLine: number; comment?: string | null; ranges?: FileRange[] } };
+export type EditorDraft = { original: string; text: string; revision?: string | object };
 type EditorDoc = { source: string; original: string; text: string; newline: "\n" | "\r\n" | "\r" };
 
 const newlineOf = (content: string): EditorDoc["newline"] => content.includes("\r\n") ? "\r\n" : content.includes("\r") ? "\r" : "\n";
@@ -51,7 +52,7 @@ function insertText(input: HTMLTextAreaElement, text: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-export function FileEditor(props: { target: EditorTarget; baselineRevision?: string; loadBaseline?: (repo: string, path: string, commit?: string) => Promise<string>; revision?: string | object; width: number; expanded?: boolean; onToggleExpand?: () => void; active: boolean; conflicted: boolean; externalEditorLabel: string; onOpenExternal: (repo: string, path: string, line: number) => Promise<void>; onMarkResolved: (remaining: number) => void; load: (repo: string, path: string, commit?: string) => Promise<string>; save: (repo: string, path: string, content: string, expected: string) => Promise<void>; onDirty: (dirty: boolean) => void; onClose: () => void; onClearAnnotation: () => void; onResize: (event: PointerEvent) => void }) {
+export function FileEditor(props: { target: EditorTarget; baselineRevision?: string; loadBaseline?: (repo: string, path: string, commit?: string) => Promise<string>; revision?: string | object; width: number; expanded?: boolean; onToggleExpand?: () => void; active: boolean; conflicted: boolean; externalEditorLabel: string; onOpenExternal: (repo: string, path: string, line: number) => Promise<void>; onMarkResolved: (remaining: number) => void; load: (repo: string, path: string, commit?: string) => Promise<string>; save: (repo: string, path: string, content: string, expected: string) => Promise<void>; onDraft: (draft: EditorDraft | null) => void; onClose: () => void; onClearAnnotation: () => void; onResize: (event: PointerEvent) => void }) {
   let scroller!: HTMLDivElement;
   let rowsElement!: HTMLDivElement;
   let input!: HTMLTextAreaElement;
@@ -112,8 +113,13 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   onCleanup(() => clearTimeout(navigationTimer));
   const [marks, setMarks] = createSignal<{ added: Set<number>; removed: Set<number> } | null>(null);
   const dirty = createMemo(() => { const current = doc(); return Boolean(current && current.text !== current.original); });
-  createEffect(() => props.onDirty(dirty()));
-  onCleanup(() => props.onDirty(false));
+  // Keep the source revision with the loaded text even when a watcher sees a newer file.
+  let loadedRevision: typeof props.revision;
+  createEffect(() => {
+    const current = doc();
+    props.onDraft(current && dirty() ? { original: current.original, text: current.text, revision: loadedRevision } : null);
+  });
+  onCleanup(() => props.onDraft(null));
   // Keep the syntax layer in lockstep with the textarea while typing. Reuse unchanged
   // rows immediately and reconcile multiline syntax once the user pauses.
   const [typing, setTyping] = createSignal(false);
@@ -190,12 +196,21 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   async function load(keepView: boolean) {
     const { repo, path, commit } = props.target;
     const id = ++loadId;
+    let revision = props.revision;
     if (!path) { setDoc(null); setLoading(false); setError(""); return; }
     setLoading(!keepView); setError("");
     try {
-      const content = !keepView && props.target.content !== undefined ? props.target.content : await props.load(repo, path, commit);
+      let content = !keepView && props.target.content !== undefined ? props.target.content : await props.load(repo, path, commit);
       // Edits typed while a background reload was in flight win over the reloaded content.
       if (id !== loadId || (keepView && dirty())) return;
+      // During startup the repository can finish loading while the first file
+      // read is pending. The revision watcher skips an empty editor.
+      if (!keepView && !readOnly() && props.target.content === undefined && revision !== props.revision) {
+        revision = props.revision;
+        content = await props.load(repo, path, commit);
+        if (id !== loadId) return;
+      }
+      loadedRevision = revision;
       if (!keepView) { setDoc(docOf(content)); reveal(); return; }
       // A watcher can report a timestamp change without changed text. Leave native selection alone.
       if (content === doc()?.source) {
@@ -359,7 +374,10 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
     const content = current.newline === "\n" ? current.text : current.text.replace(/\n/g, current.newline);
     try {
       await props.save(repo, path, content, current.source);
-      if (id === loadId) setDoc(value => value && { ...value, source: content, original: current.text });
+      if (id === loadId) {
+        loadedRevision = props.revision;
+        setDoc(value => value && { ...value, source: content, original: current.text });
+      }
     } catch (cause) { if (id === loadId) setError(String(cause)); }
     finally { setSaving(false); }
   }

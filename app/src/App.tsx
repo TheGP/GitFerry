@@ -5,7 +5,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { highlightDiff } from "./diffHighlight";
-import { parseDiffLines, workingLineMapper } from "./diffRows";
+import { draftLineMapper, parseDiffLines, workingLineMapper } from "./diffRows";
 import { findCodeMoves, type CodeMove, type MoveLocation } from "./movedCode";
 import { formatCommitDate } from "./commitDate";
 import { actionStatus, describeError, operationName } from "./statusMessages";
@@ -13,7 +13,7 @@ import { version } from "../package.json";
 import { createHunkNotes, HunkNotes, refreshHunkNotes } from "./HunkNote";
 import { isCommitTarget, isNoteTarget, parseNotesResult, resolveNote, validateNote, type Note } from "./hunkNotes";
 import { inAppViewport, noteVisibility } from "./noteVisibility";
-import { FileEditor, type EditorTarget, type HunkMarks } from "./FileEditor";
+import { FileEditor, type EditorDraft, type EditorTarget, type HunkMarks } from "./FileEditor";
 import { FindBar } from "./FindBar";
 import { PaneExpandButton } from "./PaneExpandButton";
 import { cancelDiffScroll, preserveDiffScroll } from "./diffScroll";
@@ -767,7 +767,8 @@ function App() {
     const status = tab?.status.find(entry => entry.path === file);
     return JSON.stringify([sideEditorBaselineRevision(), status]);
   });
-  const [sideEditorDirty, setSideEditorDirty] = createSignal(false);
+  const [sideEditorDraft, setSideEditorDraft] = createSignal<EditorDraft | null>(null);
+  const sideEditorDirty = createMemo(() => Boolean(sideEditorDraft()));
   const [sideEditorWidth, setSideEditorWidth] = createSignal(Number(localStorage.getItem("gitferry.editorWidth")) || 620);
   // Pending comments are applied only on a subsequent, explicit file open.
   const fileAnnotations = new Map<string, { repo: string; content: string; ranges: FileRange[]; annotation: NonNullable<EditorTarget["annotation"]> }>();
@@ -2011,6 +2012,17 @@ function App() {
       await openEditorFile(path, item.path, line);
     } catch (cause) { setError(String(cause)); }
   }
+  // Only a draft whose disk revision changed needs another source snapshot.
+  let navigationSource: { key: string; content: Promise<string> } | undefined;
+  function readNavigationSource(path: string, item: Choice, key: string) {
+    if (item.revision && navigationSource?.key === key) return navigationSource.content;
+    const content = item.target === "staged"
+      ? loadCachedDiff(path, { ...item, baseRevision: null }, false).then(diff => fileFromSnapshotDiff(diff, item.path))
+      : readSideEditorFile(path, item.path);
+    navigationSource = { key, content };
+    void content.catch(() => { if (navigationSource?.content === content) navigationSource = undefined; });
+    return content;
+  }
   async function openSideEditor(item: Choice, line: number, marks: HunkMarks | null, focus = true) {
     const path = activePath();
     if (!path) return;
@@ -2019,26 +2031,40 @@ function App() {
     const nonce = ++sideEditorNonce, selection = request;
     const { workingRevision } = item;
     const key = diffLoadKey(path, item, false);
+    const sameDocument = current?.repo === path && current.path === item.path && current.commit === commit;
+    const draft = sameDocument ? sideEditorDraft() : null;
+    const editorRevision = draft && sideEditorRevision();
     const stillCurrent = () => nonce === sideEditorNonce && activePath() === path && request === selection && sideEditor() === current
+      && (!sameDocument || sideEditorDraft() === draft) && (!draft || sideEditorRevision() === editorRevision)
       && item.workingRevision === workingRevision && diffLoadKey(path, item, false) === key
       && (item.target !== "staged" || workingFiles().includes(item));
-    // Staged rows refer to the index. The editable file also includes unstaged changes.
-    if (workingRevision && !demoMode) {
-      try {
-        const patch = await loadCachedDiff(path, { ...item, target: "working", revision: workingRevision }, false);
+    const remap = (map: ReturnType<typeof workingLineMapper>) => {
+      line = map([line])[0];
+      if (marks) marks = { added: map(marks.added), removed: map(marks.removed) };
+    };
+    try {
+      if (draft && draft.revision !== editorRevision && !demoMode) {
+        // The draft retained its old contents. Map directly from the clicked
+        // revision, bypassing any unrelated changes now on disk.
+        const source = await readNavigationSource(path, item, key);
         if (!stillCurrent()) return;
-        const mapLines = workingLineMapper(patch);
-        line = mapLines([line])[0];
-        if (marks) marks = { added: mapLines(marks.added), removed: mapLines(marks.removed) };
-      } catch (cause) {
-        if (stillCurrent()) setError(String(cause), "Opening staged change", path);
-        return;
+        remap(draftLineMapper(source, draft));
+      } else {
+        if (workingRevision && !demoMode) {
+          const patch = await loadCachedDiff(path, { ...item, target: "working", revision: workingRevision }, false);
+          if (!stillCurrent()) return;
+          remap(workingLineMapper(patch));
+        }
+        if (draft) remap(draftLineMapper(draft.original, draft));
       }
+    } catch (cause) {
+      if (stillCurrent()) setError(String(cause), "Opening change", path);
+      return;
     }
     const open = () => {
       if (stillCurrent()) void showSideEditor({ repo: path, path: item.path, commit, line, marks, nonce, focus });
     };
-    if (current && sideEditorDirty() && (current.repo !== path || current.path !== item.path || current.commit !== commit)) {
+    if (current && sideEditorDirty() && !sameDocument) {
       openActionDialog({ title: `Discard unsaved edits to ${current.path}?`, submitLabel: "Discard", danger: true, fields: [], onSubmit: open });
     } else open();
   }
@@ -2968,7 +2994,7 @@ function App() {
     if (draft?.repo === path) setFileDraft(null);
     const editing = sideEditor();
     if (editing?.repo === path && sideEditorDirty()) {
-      openActionDialog({ title: `Close repository with unsaved edits to ${editing.path}?`, submitLabel: "Discard and close", danger: true, fields: [], onSubmit: () => { setSideEditorDirty(false); closeTab(path); } });
+      openActionDialog({ title: `Close repository with unsaved edits to ${editing.path}?`, submitLabel: "Discard and close", danger: true, fields: [], onSubmit: () => { setSideEditorDraft(null); closeTab(path); } });
       return;
     }
     // The editor stays open for the other tabs, empty.
@@ -2995,7 +3021,7 @@ function App() {
       return;
     }
     if (editing && paths.has(editing.repo) && sideEditorDirty()) {
-      openActionDialog({ title: `Close repository with unsaved edits to ${editing.path}?`, submitLabel: "Discard and close", danger: true, fields: [], onSubmit: () => { setSideEditorDirty(false); closeRepository(path); } });
+      openActionDialog({ title: `Close repository with unsaved edits to ${editing.path}?`, submitLabel: "Discard and close", danger: true, fields: [], onSubmit: () => { setSideEditorDraft(null); closeRepository(path); } });
       return;
     }
     batch(() => { for (const member of members) closeTab(member.path); });
@@ -3189,8 +3215,7 @@ function App() {
   };
   const fileLinkBlocked = (link: ResolvedFileLink) => Boolean(actionDialog() || actionBusy() || busy() || removingWorktree()
     || fileDraft()?.text !== fileDraft()?.original || sideEditorDirty() && !sameLinkedEditor(link));
-  const linkedContent = (link: ResolvedFileLink) => sameLinkedEditor(link) && sideEditorDirty()
-    ? document.querySelector<HTMLTextAreaElement>(".editor-input")?.value ?? link.content : link.content;
+  const linkedContent = (link: ResolvedFileLink) => sameLinkedEditor(link) ? sideEditorDraft()?.text ?? link.content : link.content;
   async function openLinkedFile(link: ResolvedFileLink): Promise<boolean> {
     filePosition(linkedContent(link), link.line, link.column);
     const current = await invoke<Repo>("repo_snapshot", { path: link.repository, offset: 0 });
@@ -3501,7 +3526,7 @@ ${details()!.body.trimEnd()}` : ""}</pre><Show when={details()!.canEditMessage &
         </section>
       </Show>
     </Show>
-        <Show when={sideEditor()}>{target => <FileEditor target={target()} externalEditorLabel={editorOptions.find(option => option.id === editor())?.label ?? "editor"} onOpenExternal={openEditorFile} active={sideEditorVisible()} conflicted={target().repo === activePath() && !target().commit && conflicts().some(item => item.path === target().path)} onMarkResolved={remaining => void runAction({ kind: "stage_file", value: { path: target().path } }, remaining ? `${target().path} still has ${remaining} conflict${remaining === 1 ? "" : "s"}. Mark it resolved anyway?` : undefined)} revision={sideEditorRevision()} width={sideEditorWidth()} expanded={expandedPane() === "editor"} onToggleExpand={() => toggleExpandedPane("editor")} baselineRevision={sideEditorBaselineRevision()} loadBaseline={readEditorBaseline} load={readSideEditorFile} save={saveSideEditorFile} onDirty={setSideEditorDirty} onClose={closeSideEditor} onClearAnnotation={() => { fileAnnotations.delete(annotationKey(target().repo, target().path, target().commit)); setSideEditor(current => current && { ...current, annotation: undefined, annotationContent: undefined }); }} onResize={event => startResize("editor", event)} />}</Show>
+        <Show when={sideEditor()}>{target => <FileEditor target={target()} externalEditorLabel={editorOptions.find(option => option.id === editor())?.label ?? "editor"} onOpenExternal={openEditorFile} active={sideEditorVisible()} conflicted={target().repo === activePath() && !target().commit && conflicts().some(item => item.path === target().path)} onMarkResolved={remaining => void runAction({ kind: "stage_file", value: { path: target().path } }, remaining ? `${target().path} still has ${remaining} conflict${remaining === 1 ? "" : "s"}. Mark it resolved anyway?` : undefined)} revision={sideEditorRevision()} width={sideEditorWidth()} expanded={expandedPane() === "editor"} onToggleExpand={() => toggleExpandedPane("editor")} baselineRevision={sideEditorBaselineRevision()} loadBaseline={readEditorBaseline} load={readSideEditorFile} save={saveSideEditorFile} onDraft={setSideEditorDraft} onClose={closeSideEditor} onClearAnnotation={() => { fileAnnotations.delete(annotationKey(target().repo, target().path, target().commit)); setSideEditor(current => current && { ...current, annotation: undefined, annotationContent: undefined }); }} onResize={event => startResize("editor", event)} />}</Show>
     </main>
     <footer class="statusbar"><span><span class="connection-dot" /> {repo()?.path ?? "Ready"}</span><span class="statusbar-right"><Show when={notice() && !actionBusy()} fallback={<>{actionBusy() ? actionMessage() : repo()?.loading ? `Opening ${repo()?.name}…` : searchBusy() ? "Searching commits…" : busy() ? loadingStatus() : repo()?.loadError ? "Repository unavailable" : "Ready"}</>}><span class="notice-bar" title={notice()}>{notice().split("\n").find(line => line.trim()) ?? notice()}</span></Show> <i /> GITFERRY {version}</span></footer>
     <Show when={actionDialog()}>{current => <div class="modal-backdrop" onClick={() => setActionDialog(null)}><div class="action-dialog" role="dialog" aria-modal="true" aria-label={current().title} onClick={event => event.stopPropagation()}>

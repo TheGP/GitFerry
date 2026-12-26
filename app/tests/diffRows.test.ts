@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseDiffLines, workingLineMapper } from "../src/diffRows.ts";
+import { draftLineMapper, parseDiffLines, workingLineMapper } from "../src/diffRows.ts";
 
 test("untracked patches retain literal text and physical line numbers", () => {
   const text = "diff --git a/a b/a\n@@ -4 +20 @@\n-old\n+new\n\n@@ example\n";
@@ -25,4 +25,31 @@ test("staged navigation follows unstaged insertions, replacements and deletions 
   assert.deepEqual(mapLines([6, 6, 8]), [8, 8, 9]);
   assert.deepEqual(mapLines([]), []);
   assert.throws(() => workingLineMapper({ text, truncated: true }), /unstaged diff is too large/);
+});
+
+test("reindentation keeps distinct positions and a shorter replacement clamps to its last line", () => {
+  const text = "@@ -7,5 +7,5 @@\n start\n-  load()\n-  run()\n-  write()\n+    load()\n+    run()\n+    write()\n end\n@@ -21,3 +21,2 @@\n-a\n-b\n-c\n+x\n+y\n";
+  const map = workingLineMapper({ text, truncated: false });
+  assert.deepEqual(map([10, 8, 9, 21, 22, 23, 24]), [10, 8, 9, 21, 22, 22, 23]);
+});
+
+test("draft mapping uses the clicked source and invalidates on either text change", () => {
+  const draft = { text: "draft header\n  left\n  right\nend\n" };
+  const source = "left\r\nright\r\nend\r\n";
+  const map = draftLineMapper("left\nright\nend\n", { text: "  left\n  right\nend\n" });
+  assert.deepEqual(map([1, 2, 3]), [1, 2, 3]);
+  const external = "disk only\nsecond\n" + draft.text;
+  assert.deepEqual(draftLineMapper(external, draft)([3, 4, 5, 6]), [1, 2, 3, 4]);
+  const staged = draftLineMapper(source, draft);
+  assert.equal(draftLineMapper(source, draft), staged);
+  assert.deepEqual(staged([3]), [4]);
+  assert.deepEqual(draftLineMapper(source, { text: "new\n" + draft.text })([3]), [5]);
+});
+
+test("repeated navigation reuses a large patch mapping and a new patch gets its own", () => {
+  const patch = { text: "@@ -0,0 +1,60000 @@\n" + "+foo();\n".repeat(60000), truncated: false };
+  const map = workingLineMapper(patch);
+  assert.deepEqual(map([1, 50]), [60001, 60050]);
+  assert.equal(workingLineMapper(patch), map);
+  assert.deepEqual(workingLineMapper({ text: "", truncated: false })([1, 50]), [1, 50]);
 });
