@@ -573,7 +573,12 @@ def editor_repeated_navigation(browser):
                   window.navigationRefresh("newer");
                 }""")
                 page.wait_for_function("count => window.navigationReads.files === count", arg=before + 4)
+                # Let the editor restore its pending caret before WebKit selects
+                # the existing text for replacement.
+                editor.focus()
                 editor.fill("my draft")
+                assert editor.input_value() == "my draft"
+                assert page.locator(".editor-tab-close.dirty").count() == 1
                 page.evaluate("window.finishNavigationRead(); window.navigationReadGate = null")
                 page.evaluate("() => new Promise(resolve => requestAnimationFrame(resolve))")
                 assert editor.input_value() == "my draft"
