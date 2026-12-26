@@ -866,11 +866,10 @@ def main():
                     page.mouse.dblclick(**point)
                     page.wait_for_timeout(350)
                     assert page.evaluate("window.getSelection().toString()") == "loading"
-                    page.locator(".editor-input").wait_for()
-                    assert page.locator(".editor-input").input_value(), "Double-clicking code must open the file"
+                    assert not page.locator(".editor-input").count(), "Double-clicking code must only select text"
                     page.set_viewport_size({"width": 1600, "height": 1000})
                     page.wait_for_timeout(150)
-                    assert page.evaluate("window.getSelection().toString()") == "loading", "Opening and resizing must preserve the diff selection"
+                    assert page.evaluate("window.getSelection().toString()") == "loading", "Resizing must preserve the diff selection"
                     copied = page.evaluate("""() => {
                       const clipboardData = new DataTransfer();
                       const event = new ClipboardEvent("copy", {bubbles: true, cancelable: true, clipboardData});
@@ -879,6 +878,10 @@ def main():
                     }""")
                     assert copied == "loading", copied
                 page.screenshot(path="/tmp/gitferry-webkit-diff-selection.png")
+                key = "Meta" if "Mac" in page.evaluate("navigator.platform") else "Control"
+                page.keyboard.down(key)
+                page.mouse.click(**point)
+                page.keyboard.up(key)
                 editor = page.locator(".editor-input")
                 editor.wait_for()
                 page.wait_for_timeout(250)
@@ -917,7 +920,7 @@ def main():
                 page.wait_for_function("document.querySelector('.diff-content').scrollLeft === 0")
                 assert page.evaluate("document.querySelector('.diff-content').scrollWidth <= document.querySelector('.diff-content').clientWidth + 1")
                 assert not errors, errors
-                print("WebKit: repeated diff word selection and copying, double-click editor opening, clean and unsaved editor selection, wrapping and horizontal scrolling passed")
+                print("WebKit: repeated diff word selection and copying, modifier-click editor opening, clean and unsaved editor selection, wrapping and horizontal scrolling passed")
             except BaseException:
                 page.screenshot(path="/tmp/gitferry-webkit-selection-failure.png")
                 raise

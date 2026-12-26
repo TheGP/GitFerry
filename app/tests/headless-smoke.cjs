@@ -48,7 +48,19 @@ async function clickWorktree(page, checkout) {
   await click(page, `.worktree-tab:nth-child(${index + 1})`);
 }
 
-async function doubleClickDiffWord(page, lineText, word, opensEditor = true) {
+async function openWithModifier(page, selector) {
+  const key = process.platform === "darwin" ? "Meta" : "Control";
+  await page.keyboard.down(key);
+  try { await click(page, selector); }
+  finally { await page.keyboard.up(key); }
+}
+
+async function openWithMenu(page, selector) {
+  await click(page, selector, { button: "right" });
+  await click(page, ".file-action-popover button::-p-text(Open in side editor)");
+}
+
+async function doubleClickDiffWord(page, lineText, word) {
   await page.waitForFunction(text => [...document.querySelectorAll(".diff-line .line-text")].some(line => line.textContent === text), {}, lineText);
   const point = await page.evaluate(({ lineText, word }) => {
     const line = [...document.querySelectorAll(".diff-line .line-text")].find(item => item.textContent === lineText);
@@ -67,7 +79,6 @@ async function doubleClickDiffWord(page, lineText, word, opensEditor = true) {
   }, { lineText, word });
   // Let Chromium select the word itself; an artificial Range would miss the double-click bug.
   await page.mouse.click(point.x, point.y, { count: 2 });
-  if (opensEditor) await page.waitForFunction(text => document.querySelector(".editor-input")?.value.includes(text), {}, lineText);
   await new Promise(resolve => setTimeout(resolve, 350));
   const selection = await page.evaluate(() => {
     const selected = window.getSelection();
@@ -91,7 +102,10 @@ async function openDiffLineInSideEditor(page, lineText) {
     row.dataset.editorTestTarget = "true";
     return row.dataset.newLine;
   }, lineText);
-  await click(page, '.diff-line[data-editor-test-target="true"] .line-number', { count: 2 });
+  const gutter = '.diff-line[data-editor-test-target="true"] .line-number';
+  const selected = await page.$eval(gutter, button => button.getAttribute("aria-pressed"));
+  await openWithModifier(page, gutter);
+  assert.equal(await page.$eval(gutter, button => button.getAttribute("aria-pressed")), selected, "Opening a line must not toggle its staging selection");
   await page.evaluate(() => document.querySelector('[data-editor-test-target]')?.removeAttribute("data-editor-test-target"));
   await page.waitForFunction(text => document.querySelector(".editor-input")?.value.includes(text), {}, lineText);
   if (line) await page.waitForFunction(line => document.querySelector(".editor-status > span")?.textContent === `Ln ${line}`, {}, line);
@@ -940,7 +954,7 @@ async function exerciseMcp(page, repository, restore) {
   await doubleClickDiffWord(page, "working cause", "cause");
   await doubleClickDiffWord(page, "working cause", "cause");
   await page.screenshot({ path: path.join(screenshots, "diff-word-selection.png") });
-  assert.ok(await page.$(".editor-input"), "Double-clicking Summary code must open the side editor and preserve text selection");
+  assert.equal(await page.$(".editor-input"), null, "Double-clicking Summary code only selects text");
   await openDiffLineInSideEditor(page, "working cause");
   await doubleClickDiffWord(page, "working cause", "cause");
   await click(page, ".editor-tab-close");
@@ -1368,7 +1382,7 @@ async function exercisePaneExpansion(page, file, text) {
   await checkDraft();
   await paneShortcut("f");
   await fillsWorkspace(".details-pane"); await checkDraft();
-  await doubleClickDiffWord(page, "findNeedleAlpha();", "findNeedleAlpha", false);
+  await doubleClickDiffWord(page, "findNeedleAlpha();", "findNeedleAlpha");
   assert.ok(await page.$(".workspace.expanded-changes"), "Double-clicking code to copy must keep Changes expanded");
   await checkDraft();
   await paneShortcut("f");
@@ -1484,17 +1498,23 @@ async function exerciseFindInView(page) {
   });
   await page.keyboard.down("Control"); await page.keyboard.down("Shift"); await page.keyboard.press("1"); await page.keyboard.up("Shift"); await page.keyboard.up("Control");
   await page.waitForSelector(".workspace.expanded-changes");
-  await doubleClickDiffWord(page, "findNeedleAlpha();", "findNeedleAlpha", false);
+  await doubleClickDiffWord(page, "findNeedleAlpha();", "findNeedleAlpha");
   assert.ok(await page.$(".workspace.expanded-changes"));
   assert.equal(await page.evaluate(() => document.querySelector(".editor-input") === window.__copyOnlyEditor), true, "Copying in expanded Summary must not create an editor");
   assert.equal(await page.evaluate(() => document.querySelector(".editor-input")?.value ?? null), beforeCopyEditor);
   await click(page, '.summary-open-tab[aria-label="Open search.ts in a tab"]');
   await page.waitForSelector('.diff-heading');
-  await doubleClickDiffWord(page, "export function previousName() {}", "previousName", false);
+  await doubleClickDiffWord(page, "export function previousName() {}", "previousName");
   assert.ok(await page.$(".workspace.expanded-changes"), "Copying removed code in a file tab must keep Changes expanded");
   assert.equal(await page.evaluate(() => document.querySelector(".editor-input") === window.__copyOnlyEditor), true);
+  await openWithMenu(page, ".details-pane .diff-line.deleted .line-text");
+  await page.waitForSelector(".workspace.expanded-editor");
+  await page.waitForFunction(() => document.querySelector(".editor-status > span")?.textContent === "Ln 1");
+  assert.equal(await page.$eval(".editor-input", input => input.value), text, "Opening a removed line reveals its replacement in the file");
+  await page.keyboard.press("Escape");
   await click(page, '.details-tab-close[aria-label="Close search.ts"]');
-  await click(page, 'button[aria-label="Restore Changes pane"]');
+  await click(page, ".editor-tab-close");
+  await page.waitForSelector(".editor-pane", { hidden: true });
   await deliverFileLink(page, fileLinkUrl(file));
   await page.waitForFunction(value => document.querySelector(".editor-input")?.value === value, {}, text);
   // Hit the transparent textarea with real mouse events, using the syntax layer's glyph position.
@@ -1696,9 +1716,12 @@ async function exerciseFileLinks(page) {
   await page.waitForFunction(() => document.querySelector(".editor-input")?.selectionStart === 10);
   assert.equal(await page.$eval(".editor-input", input => input.value), "unsaved\nsecond line\n", "Same-file links retain unsaved text");
   const linkedReads = fileReadRequests;
-  await click(page, '.summary-diff-card[data-path="new.txt"] .diff-line .line-text', { count: 2 });
+  await openWithModifier(page, '.summary-diff-card[data-path="new.txt"] .diff-line .line-text');
   await page.waitForFunction(() => document.querySelector(".editor-status > span")?.textContent === "Ln 1");
-  assert.equal(await page.$eval(".editor-input", input => input.value), "unsaved\nsecond line\n", "Double-clicking after a file link must preserve the draft");
+  assert.equal(await page.$eval(".editor-input", input => input.value), "unsaved\nsecond line\n", "Opening after a file link must preserve the draft");
+  await openWithMenu(page, '.summary-diff-card[data-path="new.txt"] .diff-line[data-new-line="2"] .line-text');
+  await page.waitForFunction(() => document.querySelector(".editor-status > span")?.textContent === "Ln 2");
+  assert.equal(await page.$eval(".editor-input", input => input.value), "unsaved\nsecond line\n", "The context menu must also retain the draft");
   assert.equal(fileReadRequests, linkedReads);
   assert.equal(fs.readFileSync(path.join(root, "new.txt"), "utf8"), "😀x\nsecond\n");
   await openRepo(page, nested);
@@ -1965,10 +1988,11 @@ async function exerciseSideEditor(page, repository) {
   const base = path.join(repository, "base.txt"), otherFile = path.join(repository, "new.txt");
   const original = fs.readFileSync(base, "utf8"), otherOriginal = fs.readFileSync(otherFile, "utf8");
   const baseLine = '.summary-diff-card[data-path="base.txt"] .diff-line.added .line-text';
-  await click(page, baseLine, { count: 2 });
+  await openWithMenu(page, baseLine);
   await page.waitForSelector('.editor-input[aria-label="Edit base.txt"]', { timeout: 5000 }).catch(async error => {
     throw new Error(`${error.message}: editor=${await page.$eval(".editor-pane", pane => pane.textContent).catch(() => "not mounted")} error=${await page.$eval(".error-bar", pane => pane.textContent).catch(() => "none")}`);
   });
+  await page.waitForFunction(() => document.querySelector(".editor-status > span")?.textContent === "Ln 2");
   await page.waitForSelector('.editor-overview-marker.modified[aria-label="Modified line 2"]');
   await page.waitForSelector('.editor-row:nth-child(2).added .word-change');
   assert.equal(await page.$$eval('.editor-row:nth-child(2) .word-change', words => words.map(word => word.textContent).join("").trim()), "changed");
@@ -1985,7 +2009,7 @@ async function exerciseSideEditor(page, repository) {
   assert.equal(fileReadRequests, repeatedReads, "Unrelated status changes must not reread the editor");
   await page.$eval(".editor-input", input => { window.__reusedEditorInput = input; });
   for (const line of [3, 2, 3]) {
-    await click(page, `.summary-diff-card[data-path="base.txt"] .diff-line[data-new-line="${line}"] .line-text`, { count: 2 });
+    await openWithModifier(page, `.summary-diff-card[data-path="base.txt"] .diff-line[data-new-line="${line}"] .line-text`);
     await page.waitForFunction(line => document.querySelector(".editor-status > span")?.textContent === `Ln ${line}`, {}, line);
     assert.equal(fileReadRequests, repeatedReads, "Repeated diff navigation must not reread the open file");
     assert.ok(await page.$eval(".editor-input", input => input === window.__reusedEditorInput), "Navigation retains the existing editor DOM");
@@ -2005,7 +2029,7 @@ async function exerciseSideEditor(page, repository) {
   await page.waitForSelector('.editor-overview-marker.added[aria-label="Added line 4"]');
   assert.equal(await page.$$('.editor-row.added').then(rows => rows.length), 2, "All changed lines, including an unsaved line outside the opened hunk, are colored");
   const draftReads = fileReadRequests;
-  await click(page, baseLine, { count: 2 });
+  await openWithModifier(page, baseLine);
   await page.waitForFunction(() => document.querySelector(".editor-status > span")?.textContent === "Ln 2");
   assert.equal(await page.$eval(".editor-input", input => input.value), original + "unsaved draft\n", "Repeated opening must preserve unsaved changes");
   assert.ok(await page.$(".editor-tab-close.dirty"));
@@ -2062,7 +2086,7 @@ async function exerciseSideEditor(page, repository) {
   saveGate = { started: false, promise: new Promise(resolve => { releaseSave = resolve; }) };
   await click(page, ".editor-save");
   await waitUntil(() => saveGate.started, "delayed editor save");
-  await click(page, '.summary-diff-card[data-path="new.txt"] .line-text', { count: 2 });
+  await openWithModifier(page, '.summary-diff-card[data-path="new.txt"] .line-text');
   await page.waitForSelector(".action-dialog");
   await submitActionDialog(page);
   await page.waitForSelector('.editor-input[aria-label="Edit new.txt"]');
@@ -2086,7 +2110,7 @@ async function exerciseSideEditor(page, repository) {
   fs.writeFileSync(path.join(unborn, "fresh.ts"), fresh);
   await openRepo(page, unborn);
   await page.waitForSelector('.summary-diff-card[data-path="fresh.ts"] .line-text');
-  await click(page, '.summary-diff-card[data-path="fresh.ts"] .line-text', { count: 2 });
+  await openWithModifier(page, '.summary-diff-card[data-path="fresh.ts"] .line-text');
   await page.waitForSelector(".editor-overview-marker.added");
   const restoredLine = 160;
   await page.evaluate(line => {

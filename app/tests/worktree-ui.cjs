@@ -593,7 +593,8 @@ async function main() {
       await page.locator(".file-view-switch button::-p-text(Edit)").click();
     } else {
       await page.waitForSelector(".summary-diff-card .diff-line.added .line-text");
-      await page.locator(".summary-diff-card .diff-line.added .line-text").click({ count: 2 });
+      await page.locator(".summary-diff-card .diff-line.added .line-text").click({ button: "right" });
+      await page.locator(".file-action-popover button::-p-text(Open in side editor)").click();
     }
     const input = mode === "inline" ? ".file-edit-textarea" : ".editor-input";
     await page.locator(input).fill(`unsaved ${mode} text`);

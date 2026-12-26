@@ -233,7 +233,7 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
       const row = rowsElement.children[line - 1] as HTMLElement | undefined;
       const first = Number.isFinite(firstLine) ? rowsElement.children[firstLine - 1] as HTMLElement | undefined : undefined;
       if (row) {
-        // Keep the whole hunk in view when it fits, otherwise start at the double-clicked line.
+        // Keep the whole hunk in view when it fits, otherwise start at the requested line.
         const anchor = first && row.offsetTop - first.offsetTop < scroller.clientHeight * 0.6 ? first : row;
         const context = Math.min(scroller.clientHeight / 4, Math.max(0, scroller.clientHeight - anchor.offsetHeight));
         scroller.scrollTop = Math.max(0, anchor.offsetTop - context);
@@ -278,7 +278,7 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   // from reloading the same document or baseline when only the requested line changed.
   createEffect(on(createMemo(() => `${targetIdentity()}\u0000${props.target.content === undefined ? "" : props.target.nonce}`), () => {
     const identity = targetIdentity();
-    // Link navigation supplies content, while double-clicks only supply a position.
+    // Link navigation supplies content, while diff clicks only supply a position.
     // Switching between them must never replace a dirty buffer for the same document.
     if (loadedIdentity === identity && doc() && (dirty() || props.target.preserveBuffer)) return;
     loadedIdentity = identity;
