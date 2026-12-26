@@ -205,7 +205,7 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
       if (id !== loadId || (keepView && dirty())) return;
       // During startup the repository can finish loading while the first file
       // read is pending. The revision watcher skips an empty editor.
-      if (!keepView && !readOnly() && props.target.content === undefined && revision !== props.revision) {
+      while (!keepView && !readOnly() && props.target.content === undefined && revision !== props.revision) {
         revision = props.revision;
         content = await props.load(repo, path, commit);
         if (id !== loadId) return;

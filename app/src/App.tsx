@@ -2012,12 +2012,12 @@ function App() {
       await openEditorFile(path, item.path, line);
     } catch (cause) { setError(String(cause)); }
   }
-  // Only a draft whose disk revision changed needs another source snapshot.
+  // Cache the exact source of a diff click separately from the editable draft.
   let navigationSource: { key: string; content: Promise<string> } | undefined;
   function readNavigationSource(path: string, item: Choice, key: string) {
     if (item.revision && navigationSource?.key === key) return navigationSource.content;
     const content = item.target === "staged"
-      ? loadCachedDiff(path, { ...item, baseRevision: null }, false).then(diff => fileFromSnapshotDiff(diff, item.path))
+      ? readDiff(path, { ...item, baseRevision: null }, false, true).then(diff => fileFromSnapshotDiff(diff, item.path))
       : readSideEditorFile(path, item.path);
     navigationSource = { key, content };
     void content.catch(() => { if (navigationSource?.content === content) navigationSource = undefined; });
@@ -2043,19 +2043,16 @@ function App() {
       if (marks) marks = { added: map(marks.added), removed: map(marks.removed) };
     };
     try {
-      if (draft && draft.revision !== editorRevision && !demoMode) {
-        // The draft retained its old contents. Map directly from the clicked
-        // revision, bypassing any unrelated changes now on disk.
-        const source = await readNavigationSource(path, item, key);
+      if (draft) {
+        // Mapping via disk loses staged lines deleted there but restored in the draft.
+        const needsSnapshot = workingRevision !== undefined || draft.revision !== editorRevision;
+        const source = needsSnapshot && !demoMode ? await readNavigationSource(path, item, key) : draft.original;
         if (!stillCurrent()) return;
         remap(draftLineMapper(source, draft));
-      } else {
-        if (workingRevision && !demoMode) {
-          const patch = await loadCachedDiff(path, { ...item, target: "working", revision: workingRevision }, false);
-          if (!stillCurrent()) return;
-          remap(workingLineMapper(patch));
-        }
-        if (draft) remap(draftLineMapper(draft.original, draft));
+      } else if (workingRevision && !demoMode) {
+        const patch = await loadCachedDiff(path, { ...item, target: "working", revision: workingRevision }, false);
+        if (!stillCurrent()) return;
+        remap(workingLineMapper(patch));
       }
     } catch (cause) {
       if (stillCurrent()) setError(String(cause), "Opening change", path);

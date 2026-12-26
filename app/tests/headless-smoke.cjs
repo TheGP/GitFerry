@@ -2225,6 +2225,23 @@ async function exerciseDiffNavigation(page) {
   assert.equal(fs.readFileSync(path.join(folder, "base.txt"), "utf8"), newer);
   await page.locator(".editor-input").fill(working);
   await click(page, ".editor-tab-close");
+  // The working copy omits an indexed line. Restoring it in a draft must
+  // not first map the click to the next surviving working-copy line.
+  const missingLine = "one edited\ntwo\nthree edited\n";
+  fs.writeFileSync(path.join(folder, "base.txt"), missingLine);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForSelector(base + '[data-target="working"] .diff-line.deleted[data-old-line="2"]');
+  await openWithModifier(page, staged);
+  await page.waitForFunction(text => document.querySelector(".editor-input")?.value === text, {}, missingLine);
+  const restored = "one edited\nextra\ntwo\nthree edited\n";
+  await page.locator(".editor-input").fill(restored);
+  await page.waitForSelector(".editor-tab-close.dirty");
+  await openWithMenu(page, base + '[data-target="staged"] .diff-line.added[data-new-line="2"] .line-text');
+  await page.waitForFunction(() => document.querySelector(".editor-status > span")?.textContent === "Ln 2");
+  assert.equal(await page.$eval(".editor-input", input => input.value), restored);
+  assert.equal(fs.readFileSync(path.join(folder, "base.txt"), "utf8"), missingLine);
+  await page.locator(".editor-input").fill(missingLine);
+  await click(page, ".editor-tab-close");
   await click(page, '.repo-tab:has(.tab-main[title^="diff-navigation"]) .tab-close');
 }
 

@@ -543,6 +543,25 @@ def editor_repeated_navigation(browser):
             page.evaluate("window.navigationReadError = null; window.navigationReveal({line:176})")
             editor.wait_for()
             assert page.evaluate("window.navigationReads.files") == before + 1
+            if editable:
+                # Both the initial read and its retry finish after a newer revision arrives.
+                before = page.evaluate("window.navigationReads.files")
+                page.evaluate("""() => {
+                  window.navigationContent = "old";
+                  window.navigationReadGate = new Promise(resolve => window.finishNavigationRead = resolve);
+                  window.navigationReveal({path:"changing.ts", line:1});
+                }""")
+                for number, content in enumerate(("intermediate", "latest"), 1):
+                    page.wait_for_function("count => window.navigationReads.files === count", arg=before + number)
+                    page.evaluate("""next => {
+                      const finish = window.finishNavigationRead;
+                      window.navigationContent = next;
+                      window.navigationReadGate = next === "latest" ? null : new Promise(resolve => window.finishNavigationRead = resolve);
+                      window.navigationRefresh(next);
+                      finish();
+                    }""", content)
+                page.wait_for_function("document.querySelector('.editor-input')?.value === 'latest'")
+                assert page.evaluate("window.navigationReads.files") == before + 3
             # Explicitly supplied snapshots must still replace older contents.
             page.evaluate("window.navigationReveal({commit:'snapshot',content:'snapshot one',line:1,readOnly:true})")
             page.wait_for_function("document.querySelector('.editor-input').value === 'snapshot one'")

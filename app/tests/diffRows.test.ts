@@ -53,3 +53,15 @@ test("repeated navigation reuses a large patch mapping and a new patch gets its 
   assert.equal(workingLineMapper(patch), map);
   assert.deepEqual(workingLineMapper({ text: "", truncated: false })([1, 50]), [1, 50]);
 });
+
+test("comments inserted into reindented blocks preserve matching code in patches and drafts", () => {
+  const before = ["  open()", "  scan()", "  close()"];
+  const after = ["  // setup", "\topen()", "\tscan()", "  // cleanup", "\tclose()"];
+  const patch = { text: ["@@ -1,5 +1,8 @@", "+header", " start", ...before.map(s => "-" + s), ...after.map(s => "+" + s), " end", ""].join("\n"), truncated: false };
+  const source = ["start", ...before, "end"].join("\n");
+  const draft = { text: ["header", "start", ...after, "end"].join("\n") };
+  for (const map of [workingLineMapper(patch), draftLineMapper(source, draft)]) {
+    assert.deepEqual(map([1, 2, 3, 4, 5]), [2, 4, 5, 7, 8]);
+  }
+  assert.deepEqual(draftLineMapper(draft.text, { text: source })([2, 4, 5, 7, 8]), [1, 2, 3, 4, 5]);
+});

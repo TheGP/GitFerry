@@ -437,6 +437,28 @@ fn staged_file_snapshot_reads_the_index_without_changing_it() {
 }
 
 #[test]
+fn staged_editor_limit_counts_blob_bytes_without_patch_overhead() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    git(root, &["init", "-q"]);
+    let path = root.to_str().unwrap();
+    let file = root.join("large.txt");
+    let content = "0123456789abcde\n".repeat(65536);
+    assert_eq!(content.len(), 1024 * 1024);
+    std::fs::write(&file, &content).unwrap();
+    git(root, &["add", "large.txt"]);
+    std::fs::write(&file, "working copy\n").unwrap();
+    let snapshot = diff_with_context(path, "staged-file", "large.txt", false, true).unwrap();
+    assert!(!snapshot.truncated);
+    assert!(snapshot.text.len() > content.len());
+    assert_eq!(snapshot.text.matches("+0123456789abcde\n").count(), 65536);
+    assert!(diff(path, "staged-file", "large.txt").unwrap().truncated);
+    std::fs::write(&file, format!("{content}x")).unwrap();
+    git(root, &["add", "large.txt"]);
+    assert!(diff_with_context(path, "staged-file", "large.txt", false, true).unwrap().truncated);
+}
+
+#[test]
 fn file_preview_and_editor_enforce_their_read_limits() {
     let temp = tempfile::tempdir().unwrap();
     git(temp.path(), &["init", "-q"]);

@@ -2015,11 +2015,21 @@ pub fn diff_with_context(
         }
         patch = &patch[end + 2..];
     }
-    let truncated = patch.len() > MAX_DIFF_BYTES;
+    // A full index snapshot includes Git headers and a '+' per line. Check
+    // the pinned blob size so those bytes do not count against the editor limit.
+    let mut limit = MAX_DIFF_BYTES;
+    if target == "staged-file" && full_context && patch.len() > limit {
+        if let Some(oid) = index_revision.as_deref().filter(|oid| valid_hash(oid)) {
+            let size = git(&root, &["cat-file", "-s", oid])?;
+            if text(&size.stdout).trim().parse::<usize>().is_ok_and(|n| n <= MAX_EDIT_BYTES) {
+                limit = patch.len();
+            }
+        }
+    }
     Ok(DiffResult {
         index_revision,
-        text: text(&patch[..patch.len().min(MAX_DIFF_BYTES)]),
-        truncated,
+        text: text(&patch[..patch.len().min(limit)]),
+        truncated: patch.len() > limit,
     })
 }
 

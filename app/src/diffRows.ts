@@ -1,4 +1,4 @@
-import { editorChanges } from "./editorChanges.ts";
+import { editorLineChanges } from "./editorChanges.ts";
 
 export function parseDiffLines(value: { text: string } | null, target?: string) {
   let hunk = -1;
@@ -57,26 +57,42 @@ function lineMapper(blocks: EditBlock[]): LineMapper {
   });
 }
 
+// Match reindented lines before falling back to relative positions within
+// unmatched replacements. Only navigation ignores surrounding whitespace.
+function appendChanges(blocks: EditBlock[], before: string[], after: string[], offset = 0, initialShift = 0) {
+  let shift = 0;
+  for (const change of editorLineChanges(before, after)) {
+    const start = change.removed?.startLine ?? change.startLine - shift;
+    const removed = change.removed?.lines.length ?? 0;
+    const added = change.kind === "removed" ? 0 : change.endLine - change.startLine + 1;
+    blocks.push({ start: start + offset, removed, added, shift: initialShift + shift });
+    shift += added - removed;
+  }
+}
+
 const patchMappers = new WeakMap<object, LineMapper>();
 export function workingLineMapper(patch: { text: string; truncated: boolean }): LineMapper {
   if (patch.truncated) throw new Error("The unstaged diff is too large to locate this staged line in the working file.");
   const cached = patchMappers.get(patch);
   if (cached) return cached;
   const blocks: EditBlock[] = [];
-  let block: EditBlock | undefined, shift = 0;
-  for (const row of parseDiffLines(patch)) {
-    if (row.kind !== "added" && row.kind !== "deleted") {
-      if (!row.line.startsWith("\\")) block = undefined;
-      continue;
+  const rows = parseDiffLines(patch);
+  let shift = 0;
+  for (let index = 0; index < rows.length;) {
+    const first = rows[index];
+    if (first.kind !== "added" && first.kind !== "deleted") { index++; continue; }
+    const before: string[] = [], after: string[] = [];
+    while (index < rows.length) {
+      const row = rows[index];
+      if (row.kind === "deleted") before.push(row.line.slice(1).trim());
+      else if (row.kind === "added") after.push(row.line.slice(1).trim());
+      else if (!row.line.startsWith("\\")) break; // Git's missing-newline marker
+      index++;
     }
-    if (!block) {
-      const start = row.oldNumber ?? (row.newNumber === null ? null : row.newNumber - shift);
-      if (start === null) continue;
-      block = { start, removed: 0, added: 0, shift };
-      blocks.push(block);
-    }
-    if (row.kind === "added") { block.added++; shift++; }
-    else { block.removed++; shift--; }
+    const start = first.oldNumber ?? (first.newNumber ?? 1) - shift;
+    if (before.length && after.length) appendChanges(blocks, before, after, start - 1, shift);
+    else blocks.push({ start, removed: before.length, added: after.length, shift });
+    shift += after.length - before.length;
   }
   const map = lineMapper(blocks);
   patchMappers.set(patch, map);
@@ -88,15 +104,9 @@ const draftMappers = new WeakMap<object, { source: string; map: LineMapper }>();
 export function draftLineMapper(source: string, draft: { text: string }): LineMapper {
   const cached = draftMappers.get(draft);
   if (cached?.source === source) return cached.map;
-  let shift = 0;
-  const blocks = editorChanges(source, draft.text).map(change => {
-    const start = change.removed?.startLine ?? change.startLine - shift;
-    const removed = change.removed?.lines.length ?? 0;
-    const added = change.kind === "removed" ? 0 : change.endLine - change.startLine + 1;
-    const block = { start, removed, added, shift };
-    shift += added - removed;
-    return block;
-  });
+  const blocks: EditBlock[] = [];
+  const lines = (text: string) => text ? text.split(/\r\n?|\n/).map(line => line.trim()) : [];
+  if (source !== draft.text) appendChanges(blocks, lines(source), lines(draft.text));
   const map = lineMapper(blocks);
   draftMappers.set(draft, { source, map });
   return map;

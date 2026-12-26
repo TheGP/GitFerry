@@ -6,9 +6,13 @@ export function editorChanges(before: string, after: string): EditorChange[] {
   before = before.replace(/\r\n?/g, "\n");
   after = after.replace(/\r\n?/g, "\n");
   if (before === after) return [];
-  const a = before ? before.split("\n") : [], b = after ? after.split("\n") : [];
+  return editorLineChanges(before ? before.split("\n") : [], after ? after.split("\n") : []);
+}
+
+export function editorLineChanges(a: string[], b: string[]): EditorChange[] {
   let prefix = 0, oldEnd = a.length, newEnd = b.length;
   while (prefix < oldEnd && prefix < newEnd && a[prefix] === b[prefix]) prefix++;
+  if (prefix === oldEnd && prefix === newEnd) return [];
   while (oldEnd > prefix && newEnd > prefix && a[oldEnd - 1] === b[newEnd - 1]) { oldEnd--; newEnd--; }
   const range = (oldStart: number, oldStop: number, start: number, stop: number): EditorChange => ({
     startLine: Math.min(start + 1, Math.max(1, b.length)),
