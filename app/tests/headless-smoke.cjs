@@ -62,7 +62,9 @@ async function openWithMenu(page, selector) {
 
 async function doubleClickDiffWord(page, lineText, word) {
   await page.waitForFunction(text => [...document.querySelectorAll(".diff-line .line-text")].some(line => line.textContent === text), {}, lineText);
-  const point = await page.evaluate(({ lineText, word }) => {
+  const point = await page.evaluate(async ({ lineText, word }) => {
+    // Pane expansion restores its scroll anchor on the next frame. Measure the word after that scroll.
+    await new Promise(resolve => requestAnimationFrame(resolve));
     const line = [...document.querySelectorAll(".diff-line .line-text")].find(item => item.textContent === lineText);
     if (!line) throw new Error(`Missing diff line: ${lineText}`);
     line.scrollIntoView({ block: "nearest" });
