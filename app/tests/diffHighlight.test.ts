@@ -138,6 +138,20 @@ test("word highlights safely escape plain files and preserve indentation and emp
   assert.deepEqual(highlightFileLines("", "empty.ts"), [""]);
 });
 
+test("editor reuses unchanged blocks only when both sides and the alignment budget match", () => {
+  const before = ["const value = one;", "const count = 1;"];
+  const after = ["const value = two;", "const count = 2;"];
+  const previous = createBlockComparison()(before, after);
+  assert.equal(createBlockComparison()([...before], [...after], previous), previous);
+  for (const [a, b] of [[before, ["new", after[1]]], [["old", before[1]], after]]) {
+    assert.deepEqual(createBlockComparison()(a, b, previous), createBlockComparison()(a, b));
+  }
+  const compare = createBlockComparison();
+  const large = ["x".repeat(999), "y".repeat(999)];
+  compare(large, ["z".repeat(999)]); // Spend the entire alignment budget.
+  assert.equal(compare(before, after, previous).aligned, false);
+});
+
 test("incremental editor rendering preserves shifted rows, refreshed word ranges and escaped text", () => {
   let file = renderEditorFile("const x = 1;\nreturn x;\n", "sample.ts", new Map());
   for (const text of ["const x = 2;\nreturn x;\n", "// <new>\nconst x = 2;\nreturn x;\n", "return x;", ""]) {

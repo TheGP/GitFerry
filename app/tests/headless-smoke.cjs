@@ -457,8 +457,8 @@ async function exerciseReadingPosition(page) {
   assert.equal(externalEditorRequests.length, external);
   await page.screenshot({ path: path.join(screenshots, "reading-position.png") });
   await page.keyboard.press("Escape");
-  await mcp(page, "close_repository", { repository: root });
   await page.$eval(".details-scroll", (pane, value) => pane.style.setProperty("overflow-anchor", value), nativeAnchor);
+  await mcp(page, "close_repository", { repository: root });
   await page.setViewport(viewport);
   console.log("Reading position: staged growth/shrink above the viewport, wrapped lines, file tabs, removed anchors, index isolation and user scrolling during a delayed refresh passed");
 }

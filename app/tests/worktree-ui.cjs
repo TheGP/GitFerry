@@ -13,6 +13,7 @@ worktrees[1].mergedInto = "origin/main";
 let topicStatus = [];
 let stalePrimaryListing = false;
 let topicDiffGate = null;
+const transientIndex = [];
 const baselineLabels = new Map([["1", "topic"], ["2", "topic-next"], ["3", "topic-latest"], ["4", "topic-latest"], ["5", "topic-before-switch"], ["6", "topic-after-switch"]]);
 const patchContext = Array.from({ length: 300 }, (_, index) => ` unchanged line ${index}\n`).join("");
 const snapshot = repo => {
@@ -103,7 +104,8 @@ async function main() {
           topicDiffGate.started = true;
           await topicDiffGate.promise;
         }
-        const indexRevision = statusByPath.get(args.path)?.[0]?.indexRevision;
+        const indexRevision = args.path === topic && transientIndex.length ? transientIndex.shift() : statusByPath.get(args.path)?.[0]?.indexRevision;
+        if (!indexRevision) return { text: "", truncated: false };
         const baseline = args.path === topic && args.target.startsWith("staged:") ? baselineLabels.get(args.target["staged:".length]) : checkout.branch;
         return { text: `diff --git a/branch-baseline.txt b/branch-baseline.txt\n--- a/branch-baseline.txt\n+++ b/branch-baseline.txt\n@@ -1,301 +1,301 @@\n-${baseline} base\n+shared staged content ${indexRevision?.[0]}\n${patchContext}`, indexRevision, truncated: false };
       }
@@ -330,6 +332,55 @@ async function main() {
   await refresh();
   await waitDiff("topic-before-switch base");
   assert.doesNotMatch(await page.$eval(".details-pane .diff-content", code => code.textContent), /topic-after-switch base/);
+
+  // Git sees a different index (or no patch) between unchanged status snapshots.
+  transientIndex.push("f".repeat(40));
+  await stageRevision("c");
+  await waitDiff("shared staged content c");
+  await closeFileTab();
+  transientIndex.push("f".repeat(40), "f".repeat(40));
+  await stageRevision("e");
+  await page.locator(".summary-diff-card .empty-note button").click();
+  await waitDiff("shared staged content e");
+  transientIndex.push(null);
+  await stageRevision("d");
+  await waitDiff("shared staged content d");
+  await openFileTab();
+  await waitDiff("shared staged content d");
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.$eval(".details-scroll", pane => { pane.scrollTop = 1900; });
+  await page.locator(".details-tabs .details-tab:first-child").click();
+  const parkedRead = holdTopicDiff();
+  await stageRevision("5");
+  await waitForRead(parkedRead.gate);
+  await page.locator(".file-tab .details-tab-label").click();
+  await page.waitForSelector(".file-tab.active");
+  topicDiffGate = null;
+  await stageRevision("6");
+  await waitDiff("shared staged content 6");
+  parkedRead.release();
+  await page.waitForFunction(() => document.querySelector(".details-scroll").scrollTop === 1900);
+
+  // A file can disappear from Staged during a slow read and stay absent on the next refresh.
+  const obsolete = holdTopicDiff();
+  await stageRevision("7");
+  await waitForRead(obsolete.gate);
+  statusByPath.set(topic, []);
+  await refresh();
+  await page.waitForFunction(() => document.querySelector(".details-pane")?.textContent.includes("No staged changes"));
+  await refresh();
+  topicDiffGate = null;
+  obsolete.release();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.$(".details-pane .diff-content, .details-pane .hunk-action"), null);
+  await stageRevision("8");
+  await waitDiff("shared staged content 8");
+  transientIndex.push("f".repeat(40), "f".repeat(40));
+  await stageRevision("9");
+  await page.waitForFunction(() => document.querySelector(".details-pane")?.textContent.includes("Staged changes moved"));
+  assert.equal(await page.$(".details-pane .diff-content, .details-pane .hunk-action"), null);
+  await refresh();
+  await waitDiff("shared staged content 9");
 
   topicTree.branch = "topic";
   topicTree.head = "1".repeat(40);

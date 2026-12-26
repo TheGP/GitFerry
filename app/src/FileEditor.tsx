@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show } from "solid-js";
 import { repositoryKey, type FileRange } from "./mcpNavigation";
-import { createBlockComparison, highlightFileLines, renderEditorFile, type RenderedFile, type WordRange } from "./diffHighlight";
+import { createBlockComparison, highlightFileLines, renderEditorFile, type BlockComparison, type RenderedFile, type WordRange } from "./diffHighlight";
 import { describeError } from "./statusMessages";
 import { filePosition } from "./fileLinks";
 import "./fileEditor.css";
@@ -61,8 +61,9 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   const [baseline, setBaseline] = createSignal<string | null>(null);
   const [overviewError, setOverviewError] = createSignal("");
   const changes = createMemo(() => { const base = baseline(), current = doc(); return base !== null && current ? editorChanges(base, current.text) : []; });
-  const changeHighlights = createMemo(() => {
-    const added = new Map<number, WordRange[]>(), removed = new Map<number, Map<number, WordRange[]>>();
+  type ChangeHighlights = { added: Map<number, WordRange[]>; blocks: Map<number, BlockComparison> };
+  const changeHighlights = createMemo<ChangeHighlights>(previous => {
+    const added = new Map<number, WordRange[]>(), blocks = new Map<number, BlockComparison>();
     const current = (doc()?.text ?? "").split("\n");
     const compareBlock = createBlockComparison();
     let wordBudget = 180_000;
@@ -75,16 +76,18 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
       for (const line of before) wordBudget -= line.length;
       for (const line of after) wordBudget -= line.length;
       if (wordBudget < 0) continue;
-      const words = compareBlock(before, after);
+      // Base lines stay stable when typing moves later blocks in the working file.
+      const key = change.removed.startLine;
+      const words = compareBlock(before, after, previous?.blocks.get(key));
       words.added.forEach((ranges, line) => added.set(start + line, ranges));
-      removed.set(change.removed.startLine, words.removed);
+      blocks.set(key, words);
     }
-    return { added, removed };
+    return { added, blocks };
   });
   const [removedStart, setRemovedStart] = createSignal<number | null>(null);
   const removals = createMemo(() => changes().filter(change => change.removed));
   const removedChange = createMemo(() => removals().find(change => change.removed?.startLine === removedStart()));
-  const removedLines = createMemo(() => highlightFileLines(removedChange()?.removed?.lines.join("\n") ?? "", props.target.path, changeHighlights().removed.get(removedStart() ?? -1)));
+  const removedLines = createMemo(() => highlightFileLines(removedChange()?.removed?.lines.join("\n") ?? "", props.target.path, changeHighlights().blocks.get(removedStart() ?? -1)?.removed));
   const removalsByLine = createMemo(() => {
     const result = new Map<number, EditorChange>();
     for (const change of removals()) if (!result.has(change.startLine)) result.set(change.startLine, change);

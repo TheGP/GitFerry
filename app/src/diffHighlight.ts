@@ -207,21 +207,26 @@ export function renderEditorFile(text: string, path: string, words: Map<number, 
   return { path, source, words, html: html.concat(previous.html.slice(oldStop)) };
 }
 
+export type BlockComparison = {
+  before: string[]; after: string[]; aligned: boolean;
+  removed: Map<number, WordRange[]>; added: Map<number, WordRange[]>;
+};
+const sameLines = (a: string[], b: string[]) => a.length === b.length && a.every((line, i) => line === b[i]);
+
 /** Both views share the same alignment and a bounded amount of work per document. */
 export function createBlockComparison() {
   let alignmentBudget = LINE_ALIGNMENT_BUDGET;
-  return (before: string[], after: string[]) => {
-    const removed = new Map<number, WordRange[]>(), added = new Map<number, WordRange[]>();
+  return (before: string[], after: string[], previous?: BlockComparison): BlockComparison => {
     const pairCount = before.length * after.length;
     // Token work grows with the product of the two blocks' lengths.
     const cost = before.reduce((total, line) => total + line.length + 1, 0) * after.reduce((total, line) => total + line.length + 1, 0);
-    let pairs: [number, number][];
-    if (pairCount > 1 && pairCount <= MAX_LINE_PAIRS && cost <= alignmentBudget) {
-      alignmentBudget -= cost;
-      pairs = alignChangedLines(before, after);
-    } else {
-      pairs = Array.from({ length: Math.min(before.length, after.length) }, (_, position) => [position, position]);
-    }
+    const aligned = pairCount > 1 && pairCount <= MAX_LINE_PAIRS && cost <= alignmentBudget;
+    if (aligned) alignmentBudget -= cost;
+    // Reused blocks consume the same budget so the result matches a fresh render.
+    if (previous?.aligned === aligned && sameLines(before, previous.before) && sameLines(after, previous.after)) return previous;
+    const removed = new Map<number, WordRange[]>(), added = new Map<number, WordRange[]>();
+    const pairs: [number, number][] = aligned ? alignChangedLines(before, after)
+      : Array.from({ length: Math.min(before.length, after.length) }, (_, position) => [position, position]);
     for (const [oldIndex, newIndex] of pairs) {
       const oldCode = before[oldIndex], newCode = after[newIndex];
       const [oldRanges, newRanges] = changedWordRanges(oldCode, newCode);
@@ -232,7 +237,7 @@ export function createBlockComparison() {
       if (oldWords.length) removed.set(oldIndex, oldWords);
       if (newWords.length) added.set(newIndex, newWords);
     }
-    return { removed, added };
+    return { before, after, aligned, removed, added };
   };
 }
 
