@@ -75,7 +75,38 @@ test("an inserted indented duplicate cannot steal the original line in a draft",
   assert.deepEqual(workingLineMapper(patch)([3]), [4]);
 });
 
-test("many replacement blocks share the comparison limit and retain late reindented anchors", () => {
+test("wrapping nested code keeps statements aligned across matching braces", () => {
+  const before = ["if (ready) {", "  if (valid) {", "    work();", "  }", "  finish();", "}"];
+  const after = ["if (enabled) {", ...before.map(line => "  " + line), "}"];
+  const source = before.join("\n"), text = after.join("\n");
+  // Git can use the old inner brace as context for the new outer brace.
+  const patch = ["@@ -1,6 +1,8 @@", ...before.slice(0, 3).map(line => "-" + line),
+    ...after.slice(0, 6).map(line => "+" + line), "   }", "-  finish();", " }"].join("\n");
+  for (const map of [draftLineMapper(source, { text }), workingLineMapper({ text: patch, truncated: false })]) {
+    assert.deepEqual(map([1, 2, 3, 5]), [2, 3, 4, 6]);
+  }
+  assert.deepEqual(draftLineMapper(text, { text: source })([2, 3, 4, 6]), [1, 2, 3, 5]);
+});
+
+test("replacement blocks consume the same comparison budget", () => {
+  const block = ["-old", "+new", " context"];
+  const cost = (count: number) => {
+    const budget = { remaining: 100 };
+    const text = [`@@ -1,${2 * count} +1,${2 * count} @@`, ...Array(count).fill(block).flat()].join("\n");
+    workingLineMapper({ text, truncated: false }, budget);
+    return 100 - budget.remaining;
+  };
+  const single = cost(1);
+  assert.ok(single > 0);
+  assert.equal(cost(3), 3 * single);
+});
+
+test("an inserted brace cannot absorb the unchanged brace after a hunk", () => {
+  const text = "@@ -2,2 +2,3 @@\n+}\n }\n next();\n";
+  assert.deepEqual(workingLineMapper({ text, truncated: false })([1, 2, 3]), [1, 3, 4]);
+});
+
+test("many replacement blocks retain late reindented anchors", () => {
   const width = 120, groups = 75, end = groups * (width + 1);
   const rows = [`@@ -1,${end + 2} +1,${end + 3} @@`];
   for (let i = 0; i < groups; i++) {

@@ -191,6 +191,11 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   let revealedNonce = -1;
   let pendingCaret: number | null = null;
   let caretInteraction = 0;
+  function keepUserPosition() {
+    if (!doc()) return;
+    caretInteraction++;
+    revealedNonce = props.target.nonce;
+  }
   onCleanup(() => { loadId++; });
 
   async function load(keepView: boolean) {
@@ -213,11 +218,12 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
       }
       loadedRevision = revision;
       if (!keepView) {
+        const provisional = initialRead && revision !== props.revision;
         setDoc(docOf(content));
-        reveal();
+        reveal(undefined, undefined, provisional);
         // A continuously changing file must still open. After one retry, let
         // the editor paint before catching up with the latest revision.
-        if (initialRead && revision !== props.revision) requestAnimationFrame(() => {
+        if (provisional) requestAnimationFrame(() => {
           if (id === loadId && !dirty() && !saving() && !readOnly()) void load(true);
         });
         return;
@@ -240,7 +246,7 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
     finally { if (id === loadId) setLoading(false); }
   }
   // Scrolls the target line to the upper third, puts the caret at its start and highlights the hunk.
-  function reveal(requestedLine = props.target.line, focus = props.target.focus !== false) {
+  function reveal(requestedLine = props.target.line, focus = props.target.focus !== false, provisional = false) {
     const text = doc()?.text;
     if (text === undefined) return;
     // Line 0 asks for the first conflict (or the top of the file).
@@ -295,7 +301,9 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
         input.focus({ preventScroll: true });
         input.setSelectionRange(offset, offset);
       }
-      revealedNonce = nonce;
+      // A short-lived snapshot may clamp the target to EOF. Leave navigation
+      // pending for the refreshed text unless the user takes over.
+      if (!provisional) revealedNonce = nonce;
       updateCaret();
     });
   }
@@ -578,7 +586,7 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   }
   return <>
     <div class="splitter editor-splitter" style={{ display: shown() ? undefined : "none" }} onPointerDown={event => props.onResize(event)} />
-    <aside class="editor-pane" style={{ width: `${props.width}px`, display: shown() ? undefined : "none" }} aria-label={`Editor for ${props.target.path}`} onMouseDown={selectAnnotationAndCode}>
+    <aside class="editor-pane" style={{ width: `${props.width}px`, display: shown() ? undefined : "none" }} aria-label={`Editor for ${props.target.path}`} onMouseDown={selectAnnotationAndCode} onPointerDown={keepUserPosition} onWheel={keepUserPosition} onKeyDown={keepUserPosition}>
       <div class="editor-tabs"><div class="editor-tab" title={props.target.path}><span class="editor-tab-name">{fileName()}</span><Show when={dirty()} fallback={<button class="editor-tab-close" title="Close editor (Esc)" aria-label="Close editor" onClick={props.onClose}>×</button>}><button class="editor-tab-close dirty" title="Unsaved changes. Close editor" aria-label="Close editor" onClick={props.onClose}><span class="dirty-dot" /></button></Show></div>
         <div class="editor-tabs-actions"><Show when={props.onToggleExpand}>{toggle => <PaneExpandButton pane="editor" expanded={Boolean(props.expanded)} onToggle={toggle()} />}</Show><Show when={!readOnly() && conflicts().length}><button class="editor-conflict-count" title="Go to the next conflict" onClick={nextConflict}>{conflicts().length} conflict{conflicts().length === 1 ? "" : "s"}</button></Show><Show when={props.conflicted && !readOnly()}><button class="editor-mark-resolved" disabled={saving()} title="Save and stage the file as resolved" onClick={() => void markResolved()}>Mark resolved</button></Show><button class="editor-open-external" disabled={!doc() || saving() || openingExternal()} aria-label={`Open ${fileName()} in ${props.externalEditorLabel}`} title={`Open working-tree file in ${props.externalEditorLabel} at line ${caretLine() + 1}${dirty() ? ". Unsaved edits stay in GitFerry." : ""}`} onClick={() => void openExternal()}>{openingExternal() ? "Opening…" : "Open in editor"}</button><Show when={readOnly()} fallback={<button class="editor-save" disabled={!dirty() || saving()} title="Save (Ctrl+S)" onClick={() => void save()}>{saving() ? "Saving…" : "Save"}</button>}><span class="editor-commit" title={`As of ${props.target.commit ?? "working tree"}`}>{revisionLabel()} · read-only</span></Show></div></div>
       <div class="editor-breadcrumbs" title={props.target.path}><Index each={crumbs()}>{(part, index) => <><Show when={index}><span class="editor-crumb-separator">›</span></Show><span class={index === crumbs().length - 1 ? "editor-crumb-file" : ""}>{part()}</span></>}</Index></div>
@@ -589,7 +597,8 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
         <Show when={doc()} fallback={<div class="empty-note">{loading() ? "Loading file…" : error() ? "" : "No file loaded"}</div>}>
           <div class="editor-body" style={{ "--editor-gutter": gutter() }}>
             <div class="editor-rows" ref={rowsElement}><Index each={lines()}>{(html, index) => <div class={`editor-row ${index === caretLine() ? "caret" : ""} ${isAdded(index) ? "added" : ""} ${removedAbove(index) ? "removed-above" : ""} ${isHighlighted(index) ? "ai-highlight" : ""} ${navigationLine() === index + 1 ? "navigation-highlight" : ""} ${conflictClasses()[index] ?? ""}`}><span class="editor-line-number">{index + 1}<Show when={removalsByLine().get(index + 1)}>{change => <button class="editor-removed-marker" aria-label={`Show removed lines near line ${index + 1}`} title={`Show ${change().removed!.lines.length} removed line${change().removed!.lines.length === 1 ? "" : "s"}`} onMouseDown={event => event.preventDefault()} onClick={() => showChange(change())}>▸</button>}</Show></span><span class="editor-code" innerHTML={html()} /><Show when={!readOnly() && conflictAt().get(index)}>{conflict => <span class="editor-conflict-actions"><button onMouseDown={event => event.preventDefault()} onClick={() => resolveConflict(conflict(), "current")}>Accept current</button><button onMouseDown={event => event.preventDefault()} onClick={() => resolveConflict(conflict(), "incoming")}>Accept incoming</button><button onMouseDown={event => event.preventDefault()} onClick={() => resolveConflict(conflict(), "both")}>Accept both</button></span>}</Show></div>}</Index></div>
-            <textarea class="editor-input" ref={input} aria-label={`Edit ${props.target.path}`} spellcheck={false} autocapitalize="off" autocomplete="off" wrap="soft" rows={1} cols={1} readOnly={saving() || readOnly()} onPointerDown={() => { pendingCaret = null; caretInteraction++; revealedNonce = props.target.nonce; }} value={doc()?.text ?? ""} onInput={event => {
+            <textarea class="editor-input" ref={input} aria-label={`Edit ${props.target.path}`} spellcheck={false} autocapitalize="off" autocomplete="off" wrap="soft" rows={1} cols={1} readOnly={saving() || readOnly()} onPointerDown={() => { pendingCaret = null; }} value={doc()?.text ?? ""} onInput={event => {
+              keepUserPosition();
               const text = event.currentTarget.value;
               const before = lines().length;
               if (text.length > 12_000) {

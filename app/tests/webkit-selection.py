@@ -545,28 +545,41 @@ def editor_repeated_navigation(browser):
             assert page.evaluate("window.navigationReads.files") == before + 1
             if editable:
                 # Both the initial read and its retry finish after a newer revision arrives.
-                before = page.evaluate("window.navigationReads.files")
-                page.evaluate("""() => {
-                  window.navigationContent = "old";
-                  window.navigationReadGate = new Promise(resolve => window.finishNavigationRead = resolve);
-                  window.navigationReveal({path:"changing.ts", line:1});
-                }""")
-                for number, content in enumerate(("intermediate", "latest"), 1):
-                    page.wait_for_function("count => window.navigationReads.files === count", arg=before + number)
-                    page.evaluate("""next => {
-                      const finish = window.finishNavigationRead;
-                      window.navigationContent = next;
+                latest = "\n".join(f"line {n}" for n in range(1, 101))
+                for interact in (False, True):
+                    before = page.evaluate("window.navigationReads.files")
+                    page.evaluate("""path => {
+                      window.navigationContent = "old";
                       window.navigationReadGate = new Promise(resolve => window.finishNavigationRead = resolve);
-                      window.navigationRefresh(next);
-                      finish();
-                    }""", content)
-                # The third read is a background refresh. The user can already
-                # see the file even if the repository keeps changing.
-                page.wait_for_function("count => window.navigationReads.files === count", arg=before + 3)
-                assert editor.is_visible() and editor.input_value() == "intermediate"
-                page.evaluate("window.finishNavigationRead(); window.navigationReadGate = null")
-                page.wait_for_function("document.querySelector('.editor-input')?.value === 'latest'")
-                assert page.evaluate("window.navigationReads.files") == before + 3
+                      window.navigationReveal({path, line:80, focus:false});
+                    }""", f"changing-{interact}.ts")
+                    intermediate = "line 1\nline 2\nline 3\nline 4\nline 5"
+                    for number, content in enumerate((intermediate, latest), 1):
+                        page.wait_for_function("count => window.navigationReads.files === count", arg=before + number)
+                        page.evaluate("""next => {
+                          const finish = window.finishNavigationRead;
+                          window.navigationContent = next;
+                          window.navigationReadGate = new Promise(resolve => window.finishNavigationRead = resolve);
+                          window.navigationRefresh(next);
+                          finish();
+                        }""", content)
+                    # The third read is a background refresh. The editor is already usable.
+                    page.wait_for_function("count => window.navigationReads.files === count", arg=before + 3)
+                    assert editor.is_visible() and editor.input_value() == intermediate
+                    if interact:
+                        editor.focus()
+                        editor.press("ArrowUp")
+                        page.wait_for_function("document.querySelector('.editor-status > span').textContent === 'Ln 4'")
+                    page.evaluate("window.finishNavigationRead(); window.navigationReadGate = null")
+                    page.wait_for_function("text => document.querySelector('.editor-input')?.value === text", arg=latest)
+                    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+                    line = 4 if interact else 80
+                    assert page.locator(".editor-status > span").first.inner_text() == f"Ln {line}"
+                    assert page.locator(f".editor-row:nth-child({line})").evaluate("""e => {
+                      const r = e.getBoundingClientRect(), s = e.closest('.editor-scroll').getBoundingClientRect();
+                      return r.top >= s.top && r.bottom <= s.bottom;
+                    }""")
+                    assert page.evaluate("window.navigationReads.files") == before + 3
                 page.evaluate("""() => {
                   window.navigationContent = "newer";
                   window.navigationReadGate = new Promise(resolve => window.finishNavigationRead = resolve);
@@ -582,7 +595,7 @@ def editor_repeated_navigation(browser):
                 page.evaluate("window.finishNavigationRead(); window.navigationReadGate = null")
                 page.evaluate("() => new Promise(resolve => requestAnimationFrame(resolve))")
                 assert editor.input_value() == "my draft"
-                editor.fill("latest")
+                editor.fill(latest)
                 page.wait_for_function("!document.querySelector('.editor-tab-close.dirty')")
             # Explicitly supplied snapshots must still replace older contents.
             page.evaluate("window.navigationReveal({commit:'snapshot',content:'snapshot one',line:1,readOnly:true})")

@@ -57,49 +57,76 @@ function lineMapper(blocks: EditBlock[]): LineMapper {
   });
 }
 
-// Match exact lines first. Only unmatched replacements may use an indented
-// copy as a match. Both passes share one budget for the whole navigation.
-function createAlignment(blocks: EditBlock[]) {
-  const budget = { remaining: 20_000 };
+// A brace or blank line between two edits can belong to a different nesting level.
+const structural = /^[\s{}()\[\],;]*$/;
+function structuralGap(lines: string[], from: number, to: number) {
+  for (let i = from; i < to; i++) if (!structural.test(lines[i])) return false;
+  return true;
+}
+function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
   const trim = (line: string) => line.trim();
   return function append(before: string[], after: string[], offset = 0, initialShift = 0, exact = true) {
-    let shift = 0;
-    for (const change of editorLineChanges(before, after, budget)) {
-      const start = change.removed?.startLine ?? change.startLine - shift;
-      const removed = change.removed?.lines.length ?? 0;
-      const added = change.kind === "removed" ? 0 : change.endLine - change.startLine + 1;
-      if (exact && change.removed && added && (removed > 1 || added > 1)) {
-        const oldLines = change.removed.lines.map(trim);
-        const newLines = after.slice(change.startLine - 1, change.endLine).map(trim);
+    let shift = 0, pending: EditBlock | undefined;
+    function flush(block: EditBlock) {
+      const { start, shift, removed, added } = block;
+      if (exact && removed && added && (removed > 1 || added > 1)) {
+        const oldLines = before.slice(start - 1, start - 1 + removed).map(trim);
+        const newLines = after.slice(start - 1 + shift, start - 1 + shift + added).map(trim);
         append(oldLines, newLines, offset + start - 1, initialShift + shift, false);
       } else {
         blocks.push({ start: start + offset, removed, added, shift: initialShift + shift });
       }
+    }
+    for (const change of editorLineChanges(before, after, budget)) {
+      const start = change.removed?.startLine ?? change.startLine - shift;
+      const removed = change.removed?.lines.length ?? 0;
+      const added = change.kind === "removed" ? 0 : change.endLine - change.startLine + 1;
+      // Keep exact statement matches, but realign across structural context
+      // before matching reindented code on the second pass.
+      if (exact && pending && structuralGap(before, pending.start - 1 + pending.removed, start - 1)) {
+        const gap = start - pending.start - pending.removed;
+        pending.removed += gap + removed;
+        pending.added += gap + added;
+      } else {
+        if (pending) flush(pending);
+        pending = { start, removed, added, shift };
+      }
       shift += added - removed;
     }
+    if (pending) flush(pending);
   };
 }
 
 const patchMappers = new WeakMap<object, LineMapper>();
-export function workingLineMapper(patch: { text: string; truncated: boolean }): LineMapper {
+export function workingLineMapper(patch: { text: string; truncated: boolean }, budget?: { remaining: number }): LineMapper {
   if (patch.truncated) throw new Error("The unstaged diff is too large to locate this staged line in the working file.");
   const cached = patchMappers.get(patch);
   if (cached) return cached;
   const blocks: EditBlock[] = [];
-  const append = createAlignment(blocks);
+  const append = createAlignment(blocks, budget);
   const rows = parseDiffLines(patch);
   let shift = 0;
   for (let index = 0; index < rows.length;) {
     const first = rows[index];
     if (first.kind !== "added" && first.kind !== "deleted") { index++; continue; }
     const before: string[] = [], after: string[] = [];
+    let trailingContext = 0;
     while (index < rows.length) {
       const row = rows[index];
-      if (row.kind === "deleted") before.push(row.line.slice(1).replace(/\r$/, ""));
-      else if (row.kind === "added") after.push(row.line.slice(1).replace(/\r$/, ""));
-      else if (!row.line.startsWith("\\")) break; // Git's missing-newline marker
+      if (row.kind === "deleted" || row.kind === "added") {
+        (row.kind === "deleted" ? before : after).push(row.line.slice(1).replace(/\r$/, ""));
+        trailingContext = 0;
+      } else if (row.oldNumber !== null && row.newNumber !== null && structural.test(row.line)) {
+        const context = row.line.slice(1).replace(/\r$/, "");
+        before.push(context);
+        after.push(context);
+        trailingContext++;
+      } else if (!row.line.startsWith("\\")) break; // Git's missing-newline marker
       index++;
     }
+    // Only bridge context between edits. Git already locates the trailing lines.
+    before.length -= trailingContext;
+    after.length -= trailingContext;
     const start = first.oldNumber ?? (first.newNumber ?? 1) - shift;
     if (before.length && after.length) append(before, after, start - 1, shift);
     else blocks.push({ start, removed: before.length, added: after.length, shift });
