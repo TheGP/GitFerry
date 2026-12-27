@@ -62,6 +62,12 @@ function lineMapper(blocks: EditBlock[]): LineMapper {
 const structural = /^[\s{}()\[\],;]*$/;
 const statement = /^(?:(?:await|const|let|var)\s+)?([\p{L}_$][\p{L}\p{N}_$.]*)(\(|\s*=(?![=>]))/u;
 const quotedKey = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*[,)]/;
+function callKey(name: string, args: string) {
+  // Ordinary calls often share a context argument. Only prioritize bare keys for set/register.
+  const quoted = quotedKey.exec(args)?.[1];
+  if (quoted || !/(?:^|\.)(?:set|register)$/.test(name)) return quoted;
+  return /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u.exec(args)?.[1];
+}
 function statementScore(left: string, right: string) {
   if (left === right) return structural.test(left) ? 0 : 3;
   if (/^return\b/.test(left) && /^return\b/.test(right)) return 1;
@@ -69,15 +75,21 @@ function statementScore(left: string, right: string) {
   if (!a) return 0;
   const b = statement.exec(right);
   if (!b || a[1] !== b[1] || a[2].trim() !== b[2].trim()) return 0;
-  // Shared context variables are ambiguous. Only prioritize literal string keys.
   if (a[2] === "(") {
-    const key = quotedKey.exec(left.slice(a[0].length))?.[1];
-    if (key && key === quotedKey.exec(right.slice(b[0].length))?.[1]) return 2;
+    const key = callKey(a[1], left.slice(a[0].length));
+    if (key && key === callKey(b[1], right.slice(b[0].length))) return 2;
   }
   return 1;
 }
 function nextCase(lines: string[], from: number, end: number) {
-  for (let i = from; i < end; i++) if (/^(?:case\b.+|default\s*):/.test(lines[i])) return i;
+  // Labels inside a newly inserted block do not end the surrounding branch.
+  let depth = 0;
+  for (let i = from; i < end; i++) {
+    const line = lines[i];
+    if (depth && line.startsWith("}")) depth--;
+    if (!depth && /^(?:case\b.+:|default\s*:\s*(?:$|\{|\/\/|return\b|throw\b|break\b))/.test(line)) return i;
+    if (/\{\s*(?:\/\/.*)?$/.test(line)) depth++;
+  }
   return end;
 }
 function structuralGap(lines: string[], from: number, to: number) {

@@ -196,6 +196,15 @@ test("matching setting keys take priority over matching values", () => {
   checkNavigation(source, [edited, extra], [1], [1]);
 });
 
+test("numeric and enum keys stay with their edited handlers", () => {
+  for (const [key, other] of [["404", "500"], ["Status.NotFound", "Status.ServerError"]]) {
+    const source = [`handlers.set(${key}, fallbackHandler);`];
+    const edited = `handlers.set(${key}, missingHandler);`, extra = `handlers.set(${other}, fallbackHandler);`;
+    checkNavigation(source, [extra, edited], [1], [2]);
+    checkNavigation(source, [edited, extra], [1], [1]);
+  }
+});
+
 test("registration keys stay aligned beyond the word comparison budget", () => {
   // The two tied comparisons consume the budget before the first registration.
   const log = (value: number) => `log(id, ${value}); //`.padEnd(1000, "x");
@@ -220,6 +229,15 @@ test("an edited return stays in its switch case when a similar case is added", (
   const before = [...start, "    return formatUser(user);", ...end];
   const after = [...start, "    return formatUserV2(user, options);", '  case "guest":', "    return formatUser(guest);", ...end];
   checkNavigation(before, after, [3, 4, 5], [3, 6, 7]);
+});
+
+test("a default property does not separate a call from its replacement", () => {
+  checkNavigation(["save(record);"], ["configure({", "  default: true,", "});", "save(record, options);"], [1], [4]);
+});
+
+test("an edited return follows an inserted switch", () => {
+  checkNavigation(["return render(data);"],
+    ["switch (mode) {", '  case "debug":', "    trace(data);", "    break;", "}", "return render(data, options);"], [1], [6]);
 });
 
 test("edited assignments follow their targets across a relocated brace", () => {
