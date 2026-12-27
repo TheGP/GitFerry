@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import Prism from "prismjs";
 import { LINE_ALIGNMENT_BUDGET } from "../src/diffHighlight.ts";
 import { draftLineMapper, parseDiffLines, workingLineMapper } from "../src/diffRows.ts";
 
@@ -193,6 +194,17 @@ test("ambiguous calls use the whole statement including quoted commas and later 
     ["const id = 2;", 'log(id, "queued");', 'log(id, "started", time);', 'log(id, "finished", elapsed);'], [1, 2, 3], [1, 3, 4]);
 });
 
+test("route navigation follows renamed paths and distinguishes methods on the same path", () => {
+  for (const [before, edited, extra] of [
+    ['GET, "/orders", listOrders', 'GET, "/v2/orders", listOrders', 'POST, "/orders", createOrder'],
+    ['GET, "/items", unavailable', 'GET, "/items", listItems', 'POST, "/items", unavailable'],
+  ]) {
+    const call = (args: string) => `router.register(${args});`;
+    checkNavigation([call(before)], [call(extra), call(edited)], [1], [2]);
+    checkNavigation([call(before)], [call(edited), call(extra)], [1], [1]);
+  }
+});
+
 test("matching setting keys take priority over matching values", () => {
   const source = ['settings.set("width", defaultValue);'];
   const edited = 'settings.set("width", measuredWidth);', extra = 'settings.set("height", defaultValue);';
@@ -251,6 +263,12 @@ test("commented braces do not hide the next case", () => {
     checkNavigation(before, [...before.slice(0, 2), ...comments, "    return formatUserV2(user, options);",
       '  case "guest":', "    return formatUser(guest);", "}"], [3], [3 + comments.length]);
   }
+});
+
+test("inline default properties skip switch tokenization", t => {
+  const tokenize = t.mock.method(Prism, "tokenize");
+  checkNavigation(["limit: { default: 10 },"], ["limit: { default: 20 },", "offset: { default: 0 },"], [1], [1]);
+  assert.equal(tokenize.mock.callCount(), 0);
 });
 
 test("a default property does not separate a call from its replacement", () => {

@@ -67,10 +67,10 @@ function callKey(name: string, args: string) {
   if (quoted || !/(?:^|\.)(?:set|register)$/.test(name)) return quoted;
   const first = /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u.exec(args);
   if (!first) return;
-  // In register(scope, "/path", handler), the scope can change independently.
+  // Match the method and path together. If either changes, compare the full calls.
   if (name.endsWith("register")) {
     const route = quotedKey.exec(args.slice(first[0].length));
-    if (route?.[1][1] === "/" && route[0].endsWith(",")) return route[1];
+    if (route?.[1][1] === "/" && route[0].endsWith(",")) return first[1] + route[1].slice(1, -1);
   }
   const key = first[1];
   if (/^-?\d/.test(key) || /(?:^|\.)\p{Lu}[\p{Lu}\p{N}_$]*$/u.test(key)) return key;
