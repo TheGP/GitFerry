@@ -63,33 +63,68 @@ function structuralGap(lines: string[], from: number, to: number) {
   for (let i = from; i < to; i++) if (!structural.test(lines[i])) return false;
   return true;
 }
+// The bounded diff can return a single replacement when none of its separators
+// are unique. Retain the boundaries if the entire separator sequence agrees.
+function separators(lines: string[], start: number, count: number) {
+  const positions: number[] = [];
+  for (let i = 0; i < count; i++) if (structural.test(lines[start + i])) positions.push(i);
+  return positions;
+}
 function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
   const trim = (line: string) => line.trim();
   return function append(before: string[], after: string[], offset = 0, initialShift = 0, exact = true) {
     let shift = 0, pending: EditBlock | undefined;
+    const oldLines = (b: EditBlock) => before.slice(b.start - 1, b.start - 1 + b.removed).map(trim);
+    const newLines = (b: EditBlock) => after.slice(b.start - 1 + b.shift, b.start - 1 + b.shift + b.added).map(trim);
+    // Keep exact boundaries unless a statement crosses one when reindented.
+    // Extend the sets incrementally so long chains of edits stay linear.
+    let deleted: Set<string> | undefined, inserted: Set<string> | undefined;
+    function crossesBoundary(left: EditBlock, right: EditBlock) {
+      const removed = oldLines(right), added = newLines(right);
+      deleted ??= new Set(oldLines(left));
+      inserted ??= new Set(newLines(left));
+      const matches = (lines: string[], other: Set<string>) => lines.some(line => other.has(line) && !structural.test(line));
+      if (!matches(removed, inserted) && !matches(added, deleted)) return false;
+      for (const line of removed) deleted.add(line);
+      for (const line of added) inserted.add(line);
+      return true;
+    }
     function flush(block: EditBlock) {
       const { start, shift, removed, added } = block;
       if (exact && removed && added && (removed > 1 || added > 1)) {
-        const oldLines = before.slice(start - 1, start - 1 + removed).map(trim);
-        const newLines = after.slice(start - 1 + shift, start - 1 + shift + added).map(trim);
-        append(oldLines, newLines, offset + start - 1, initialShift + shift, false);
-      } else {
-        blocks.push({ start: start + offset, removed, added, shift: initialShift + shift });
+        append(oldLines(block), newLines(block), offset + start - 1, initialShift + shift, false);
+        return;
       }
+      if (!exact && removed > 1 && added > 1) {
+        const a = start - 1, b = a + shift;
+        const left = separators(before, a, removed), right = separators(after, b, added);
+        if (left.length && left.length === right.length && left.every((x, i) => before[a + x] === after[b + right[i]])) {
+          let x = 0, y = 0;
+          for (let i = 0; i <= left.length; i++) {
+            const endX = left[i] ?? removed, endY = right[i] ?? added;
+            if (x !== endX || y !== endY) blocks.push({ start: start + offset + x, removed: endX - x, added: endY - y, shift: initialShift + shift + y - x });
+            x = endX + 1;
+            y = endY + 1;
+          }
+          return;
+        }
+      }
+      blocks.push({ start: start + offset, removed, added, shift: initialShift + shift });
     }
     for (const change of editorLineChanges(before, after, budget)) {
       const start = change.removed?.startLine ?? change.startLine - shift;
       const removed = change.removed?.lines.length ?? 0;
       const added = change.kind === "removed" ? 0 : change.endLine - change.startLine + 1;
-      // Keep exact statement matches, but realign across structural context
-      // before matching reindented code on the second pass.
-      if (exact && pending && structuralGap(before, pending.start - 1 + pending.removed, start - 1)) {
+      const current = { start, removed, added, shift };
+      if (exact && pending && structuralGap(before, pending.start - 1 + pending.removed, start - 1)
+        && crossesBoundary(pending, current)) {
         const gap = start - pending.start - pending.removed;
         pending.removed += gap + removed;
         pending.added += gap + added;
       } else {
         if (pending) flush(pending);
-        pending = { start, removed, added, shift };
+        pending = current;
+        deleted = inserted = undefined;
       }
       shift += added - removed;
     }
@@ -100,7 +135,7 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
 const patchMappers = new WeakMap<object, LineMapper>();
 export function workingLineMapper(patch: { text: string; truncated: boolean }, budget?: { remaining: number }): LineMapper {
   if (patch.truncated) throw new Error("The unstaged diff is too large to locate this staged line in the working file.");
-  const cached = patchMappers.get(patch);
+  const cached = !budget && patchMappers.get(patch);
   if (cached) return cached;
   const blocks: EditBlock[] = [];
   const append = createAlignment(blocks, budget);
@@ -133,7 +168,7 @@ export function workingLineMapper(patch: { text: string; truncated: boolean }, b
     shift += after.length - before.length;
   }
   const map = lineMapper(blocks);
-  patchMappers.set(patch, map);
+  if (!budget) patchMappers.set(patch, map);
   return map;
 }
 

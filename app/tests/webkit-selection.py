@@ -546,13 +546,13 @@ def editor_repeated_navigation(browser):
             if editable:
                 # Both the initial read and its retry finish after a newer revision arrives.
                 latest = "\n".join(f"line {n}" for n in range(1, 101))
-                for interact in (False, True):
+                for action, line in (("wait", 80), ("repeat", 80), ("redirect", 90), ("reopen", 80), ("move", 4)):
                     before = page.evaluate("window.navigationReads.files")
                     page.evaluate("""path => {
                       window.navigationContent = "old";
                       window.navigationReadGate = new Promise(resolve => window.finishNavigationRead = resolve);
                       window.navigationReveal({path, line:80, focus:false});
-                    }""", f"changing-{interact}.ts")
+                    }""", f"changing-{action}.ts")
                     intermediate = "line 1\nline 2\nline 3\nline 4\nline 5"
                     for number, content in enumerate((intermediate, latest), 1):
                         page.wait_for_function("count => window.navigationReads.files === count", arg=before + number)
@@ -566,14 +566,22 @@ def editor_repeated_navigation(browser):
                     # The third read is a background refresh. The editor is already usable.
                     page.wait_for_function("count => window.navigationReads.files === count", arg=before + 3)
                     assert editor.is_visible() and editor.input_value() == intermediate
-                    if interact:
+                    if action in ("repeat", "redirect"):
+                        page.evaluate("line => window.navigationReveal({line})", line)
+                    elif action == "reopen":
+                        page.evaluate("window.navigationActive(false)")
+                        editor.wait_for(state="hidden")
+                        page.evaluate("window.navigationActive(true)")
+                        editor.wait_for()
+                    elif action == "move":
                         editor.focus()
                         editor.press("ArrowUp")
                         page.wait_for_function("document.querySelector('.editor-status > span').textContent === 'Ln 4'")
+                    # Let the temporary document process the request before the refresh completes.
+                    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
                     page.evaluate("window.finishNavigationRead(); window.navigationReadGate = null")
                     page.wait_for_function("text => document.querySelector('.editor-input')?.value === text", arg=latest)
                     page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
-                    line = 4 if interact else 80
                     assert page.locator(".editor-status > span").first.inner_text() == f"Ln {line}"
                     assert page.locator(f".editor-row:nth-child({line})").evaluate("""e => {
                       const r = e.getBoundingClientRect(), s = e.closest('.editor-scroll').getBoundingClientRect();

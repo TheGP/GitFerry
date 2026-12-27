@@ -69,6 +69,8 @@
   document.documentElement.style.setProperty("--code-size", `${size}px`);
   document.documentElement.style.setProperty("--code-line-height", `${Math.ceil(size * 1.5)}px`);
   const [revision, setRevision] = createSignal("initial");
+  const [active, setActive] = createSignal(true);
+  window.navigationActive = setActive;
   const [target, setTarget] = createSignal({ repo: "/navigation-fixture", path: "example.ts", line: options.has("alignment") ? 1 : 176, marks: null, nonce: 1, readOnly: !options.has("editable"), annotation: options.has("alignment") ? undefined : { ...ranges[0], ranges } });
   window.navigationReads = { files: 0, baselines: 0 };
   window.navigationReveal = update => setTarget(current => ({ ...current, ...update, nonce: current.nonce + 1 }));
@@ -77,7 +79,7 @@
     get target() { return target(); },
     get revision() { return revision(); },
     get baselineRevision() { return revision(); },
-    active: true, conflicted: false, width, externalEditorLabel: "VS Code",
+    get active() { return active(); }, conflicted: false, width, externalEditorLabel: "VS Code",
     load: async () => {
       window.navigationReads.files++;
       const snapshot = window.navigationContent ?? content;

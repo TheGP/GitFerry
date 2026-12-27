@@ -189,6 +189,7 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
   const crumbs = () => props.target.path.split(/[\\/]/);
   let loadId = 0;
   let revealedNonce = -1;
+  let provisional = false;
   let pendingCaret: number | null = null;
   let caretInteraction = 0;
   function keepUserPosition() {
@@ -217,10 +218,10 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
         if (id !== loadId) return;
       }
       loadedRevision = revision;
+      provisional = initialRead && revision !== props.revision;
       if (!keepView) {
-        const provisional = initialRead && revision !== props.revision;
         setDoc(docOf(content));
-        reveal(undefined, undefined, provisional);
+        reveal();
         // A continuously changing file must still open. After one retry, let
         // the editor paint before catching up with the latest revision.
         if (provisional) requestAnimationFrame(() => {
@@ -246,7 +247,7 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
     finally { if (id === loadId) setLoading(false); }
   }
   // Scrolls the target line to the upper third, puts the caret at its start and highlights the hunk.
-  function reveal(requestedLine = props.target.line, focus = props.target.focus !== false, provisional = false) {
+  function reveal(requestedLine = props.target.line, focus = props.target.focus !== false) {
     const text = doc()?.text;
     if (text === undefined) return;
     // Line 0 asks for the first conflict (or the top of the file).
@@ -303,7 +304,7 @@ export function FileEditor(props: { target: EditorTarget; baselineRevision?: str
       }
       // A short-lived snapshot may clamp the target to EOF. Leave navigation
       // pending for the refreshed text unless the user takes over.
-      if (!provisional) revealedNonce = nonce;
+      if (!provisional || dirty()) revealedNonce = nonce;
       updateCaret();
     });
   }

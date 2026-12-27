@@ -101,6 +101,42 @@ test("replacement blocks consume the same comparison budget", () => {
   assert.equal(cost(3), 3 * single);
 });
 
+test("an inserted inner brace does not displace a replacement after the outer brace", () => {
+  const before = ["if (ready) {", "  prepare();", "}", "old();", "end();"];
+  const after = [...before.slice(0, 2), "  if (live) {", "    run();", "  }", "}", "next();", "end();"];
+  const text = "@@ -1,5 +1,8 @@\n if (ready) {\n   prepare();\n+  if (live) {\n+    run();\n+  }\n }\n-old();\n+next();\n end();";
+  const draft = draftLineMapper(before.join("\n"), { text: after.join("\n") });
+  for (const map of [draft, workingLineMapper({ text, truncated: false })]) {
+    assert.deepEqual(map([3, 4, 5]), [6, 7, 8]);
+  }
+});
+
+test("blank-separated replacements retain their boundaries with limited comparisons", () => {
+  const before: string[] = [], after: string[] = [], rows = ["@@ -1,120 +1,180 @@"];
+  for (let i = 1; i <= 60; i++) {
+    const old = `load(${i});`, next = `read(${i});`, extra = `verify(${i});`;
+    before.push(old, "");
+    after.push(next, extra, "");
+    rows.push("-" + old, "+" + next, "+" + extra, " ");
+  }
+  const patch = { text: rows.join("\n"), truncated: false };
+  const draft = draftLineMapper(before.join("\n"), { text: after.join("\n") });
+  for (const map of [draft, workingLineMapper(patch), workingLineMapper(patch, { remaining: 0 })]) {
+    assert.deepEqual(map([1, 3, 5, 119]), [1, 4, 7, 178]);
+  }
+});
+
+test("custom comparison budgets neither populate nor reuse the default patch cache", () => {
+  const patch = { text: "@@ -1 +1 @@\n-old\n+new", truncated: false };
+  const limited = workingLineMapper(patch, { remaining: 0 });
+  const normal = workingLineMapper(patch);
+  assert.notEqual(limited, normal);
+  const budget = { remaining: 100 };
+  workingLineMapper(patch, budget);
+  assert.ok(budget.remaining < 100);
+  assert.equal(workingLineMapper(patch), normal);
+});
+
 test("an inserted brace cannot absorb the unchanged brace after a hunk", () => {
   const text = "@@ -2,2 +2,3 @@\n+}\n }\n next();\n";
   assert.deepEqual(workingLineMapper({ text, truncated: false })([1, 2, 3]), [1, 3, 4]);
