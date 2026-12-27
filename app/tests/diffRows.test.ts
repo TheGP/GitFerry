@@ -103,6 +103,32 @@ test("nested wrapping follows a statement across an intervening changed call", (
   assert.deepEqual(draftLineMapper(single.join("\n"), { text: source })([5, 9]), [4, 8]);
 });
 
+test("a return value reused in another condition does not merge independent replacements", () => {
+  const before = ["if (trial) {", "  return true;", "}", "if (suspended) {", "  return false;", "}", "if (paid) {", "  return isEligible();", "}"];
+  const after = ["if (trial) {", "  return canPreview();", "}", "if (restricted) {", "  return deny();", "}", "if (subscribed) {", "  return true;", "}"];
+  const rows = ["@@ -1,9 +1,9 @@", " " + before[0]];
+  for (const i of [1, 3, 6]) {
+    const end = i === 1 ? 2 : i + 2;
+    rows.push(...before.slice(i, end).map(line => "-" + line), ...after.slice(i, end).map(line => "+" + line), " }");
+  }
+  const lines = [2, 4, 5, 7, 8];
+  for (const map of [draftLineMapper(before.join("\n"), { text: after.join("\n") }), workingLineMapper({ text: rows.join("\n"), truncated: false })]) {
+    assert.deepEqual(map(lines), lines);
+  }
+});
+
+test("an insertion inside a wrapped condition does not displace a replacement after its brace", () => {
+  const before = ["if (ready) {", "  if (valid) {", "    work();", "  }", "  old();", "  finish();", "}"];
+  const after = ["if (enabled) {", "  if (ready) {", "    if (valid) {", "      work();", "      audit();", "    }", "    next();", "    finish();", "  }", "}"];
+  const patch = ["@@ -1,7 +1,10 @@", ...before.slice(0, 3).map(line => "-" + line),
+    ...after.slice(0, 8).map(line => "+" + line), "   }", "-  old();", "-  finish();", " }"].join("\n");
+  const source = before.join("\n"), text = after.join("\n");
+  for (const map of [draftLineMapper(source, { text }), workingLineMapper({ text: patch, truncated: false })]) {
+    assert.deepEqual(map([3, 4, 5, 6]), [4, 6, 7, 8]);
+  }
+  assert.deepEqual(draftLineMapper(text, { text: source })([4, 6, 7, 8]), [3, 4, 5, 6]);
+});
+
 test("replacement blocks consume the same comparison budget", () => {
   const block = ["-old", "+new", " context"];
   const cost = (count: number) => {
@@ -145,14 +171,32 @@ test("moved blank lines cannot displace repeated calls after the comparison budg
   const prefix = (name: string) => Array.from({ length: 120 }, (_, i) => `${name}(${i});`);
   const calls = ["open();", "save();"];
   const before = ["beginOld();", "// a", ...calls, "", ...calls, "", ...calls, "// b", "endOld();"];
-  const after = ["beginNew();", "", ...calls, "// c", ...calls, "// d", ...calls, "", "endNew();"].map(line => "  " + line);
   const source = [...prefix("old"), "start();", ...before].join("\n");
-  const text = [...prefix("next"), "start();", ...after].join("\n");
-  const patch = ["@@ -1,133 +1,133 @@", ...prefix("-old"), ...prefix("+next"), " start();",
-    ...before.map(line => "-" + line), ...after.map(line => "+" + line)].join("\n");
   const lines = [124, 125, 127, 128, 130, 131];
-  for (const map of [draftLineMapper(source, { text }), workingLineMapper({ text: patch, truncated: false })]) {
-    assert.deepEqual(map(lines), lines);
+  for (const middle of [calls, ["open();", "rollback();"]]) {
+    const after = ["beginNew();", "", ...calls, "// c", ...middle, "// d", ...calls, "", "endNew();"].map(line => "  " + line);
+    const text = [...prefix("next"), "start();", ...after].join("\n");
+    const patch = ["@@ -1,133 +1,133 @@", ...prefix("-old"), ...prefix("+next"), " start();",
+      ...before.map(line => "-" + line), ...after.map(line => "+" + line)].join("\n");
+    for (const map of [draftLineMapper(source, { text }), workingLineMapper({ text: patch, truncated: false })]) {
+      assert.deepEqual(map(lines), lines);
+    }
+  }
+});
+
+test("matching separators survive one missing repeated call in a large refactor", () => {
+  const before: string[] = [], after: string[] = [], rows = ["@@ -1,180 +1,240 @@"];
+  for (let i = 0; i < 60; i++) {
+    const old = [`prepare(${i});`, "commit();"];
+    const next = [`  process(${i});`, i === 30 ? "  rollback();" : "  commit();", `  verify(${i});`];
+    before.push(...old, "");
+    after.push(...next, "");
+    rows.push(...old.map(line => "-" + line), ...next.map(line => "+" + line), " ");
+  }
+  const patch = { text: rows.join("\n"), truncated: false };
+  const draft = draftLineMapper(before.join("\n"), { text: after.join("\n") });
+  for (const map of [draft, workingLineMapper(patch), workingLineMapper(patch, { remaining: 0 })]) {
+    assert.deepEqual(map([5, 92, 176, 179]), [6, 122, 234, 238]);
   }
 });
 

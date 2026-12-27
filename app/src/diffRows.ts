@@ -63,11 +63,11 @@ function structuralGap(lines: string[], from: number, to: number) {
   for (let i = from; i < to; i++) if (!structural.test(lines[i])) return false;
   return true;
 }
-function anchors(lines: string[], shared: Set<string>) {
+function anchors(lines: string[], start: number, end: number, shared?: Set<string>) {
   const positions: number[] = [];
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = start; i < end; i++) {
     const line = lines[i];
-    if (shared.size ? shared.has(line) : structural.test(line)) positions.push(i);
+    if (shared ? shared.has(line) : structural.test(line)) positions.push(i);
   }
   return positions;
 }
@@ -77,21 +77,23 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
     let shift = 0;
     type Pending = EditBlock & { merged?: boolean };
     const pending: Pending[] = [];
-    const oldLines = (b: EditBlock) => before.slice(b.start - 1, b.start - 1 + b.removed).map(trim);
-    const newLines = (b: EditBlock) => after.slice(b.start - 1 + b.shift, b.start - 1 + b.shift + b.added).map(trim);
-    // A reindented statement can span multiple brace-separated edits. Remember
-    // its block so we merge only the intervening boundaries, in linear time.
-    const deleted = new Map<string, number>(), inserted = new Map<string, number>();
+    // Only a change of indentation can justify crossing a matching brace.
+    // The same statement in two separate branches is not enough.
+    type Occurrence = { start: number; raw: string };
+    const deleted = new Map<string, Occurrence>(), inserted = new Map<string, Occurrence>();
     function track(block: EditBlock) {
       let first = block.start;
-      for (const line of oldLines(block)) if (!structural.test(line)) {
-        first = Math.min(first, inserted.get(line) ?? first);
-        deleted.set(line, block.start);
+      function record(lines: string[], from: number, count: number, own: Map<string, Occurrence>, other: Map<string, Occurrence>) {
+        for (let i = from; i < from + count; i++) {
+          const raw = lines[i].trimEnd(), text = raw.trimStart();
+          if (structural.test(text)) continue;
+          const match = other.get(text);
+          if (match && match.raw !== raw) first = Math.min(first, match.start);
+          own.set(text, { start: block.start, raw });
+        }
       }
-      for (const line of newLines(block)) if (!structural.test(line)) {
-        first = Math.min(first, deleted.get(line) ?? first);
-        inserted.set(line, block.start);
-      }
+      record(before, block.start - 1, block.removed, deleted, inserted);
+      record(after, block.start - 1 + block.shift, block.added, inserted, deleted);
       return first;
     }
     function flush(block: Pending) {
@@ -100,25 +102,37 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
         blocks.push({ start: start + offset, removed, added, shift: initialShift + shift });
         return;
       }
-      const left = oldLines(block), right = newLines(block);
-      // Prefer ordered statements over ambiguous braces when joining edits
-      // or when the bounded comparison left repeated lines unmatched.
-      if (block.merged || !exact) {
-        const old = new Set(left);
-        const shared = new Set(right.filter(line => old.has(line) && !structural.test(line)));
-        const a = anchors(left, shared), b = anchors(right, shared);
-        if (a.length && a.length === b.length && a.every((x, i) => left[x] === right[b[i]])) {
-          let x = 0, y = 0;
-          for (let i = 0; i <= a.length; i++) {
-            const endX = a[i] ?? removed, endY = b[i] ?? added;
-            if (x !== endX || y !== endY) blocks.push({ start: start + offset + x, removed: endX - x, added: endY - y, shift: initialShift + shift + y - x });
-            x = endX + 1;
-            y = endY + 1;
+      const oldStart = start - 1, newStart = oldStart + shift;
+      const left = exact ? before.slice(oldStart, oldStart + removed).map(trim) : before;
+      const right = exact ? after.slice(newStart, newStart + added).map(trim) : after;
+      const base = exact ? offset + oldStart : offset, delta = exact ? initialShift + shift : initialShift;
+      // Prefer surviving statements, then match braces and blank lines inside
+      // their gaps. If a repeated call disappeared, try the separators alone.
+      function split(x: number, y: number, endX: number, endY: number, shared?: Set<string>): boolean {
+        const a = anchors(left, x, endX, shared), b = anchors(right, y, endY, shared);
+        if (!a.length || a.length !== b.length || !a.every((pos, i) => left[pos] === right[b[i]])) return false;
+        for (let i = 0; i <= a.length; i++) {
+          const nextX = a[i] ?? endX, nextY = b[i] ?? endY;
+          const splitGap = shared && x < nextX && y < nextY && split(x, y, nextX, nextY);
+          if (!splitGap && (x < nextX || y < nextY)) {
+            blocks.push({ start: base + x + 1, removed: nextX - x, added: nextY - y, shift: delta + y - x });
           }
-          return;
+          x = nextX + 1;
+          y = nextY + 1;
         }
+        return true;
       }
-      if (exact) append(left, right, offset + start - 1, initialShift + shift, false);
+      if (block.merged || !exact) {
+        const x = exact ? 0 : oldStart, y = exact ? 0 : newStart;
+        const old = new Set<string>(), shared = new Set<string>();
+        for (let i = x; i < x + removed; i++) if (!structural.test(left[i])) old.add(left[i]);
+        for (let i = y; i < y + added; i++) if (old.has(right[i])) shared.add(right[i]);
+        if (shared.size && split(x, y, x + removed, y + added, shared)) return;
+        // For equal-length edits, keep repeated calls in place if their
+        // counts disagree. Relocated separators alone can displace them.
+        if (!exact && (!shared.size || removed !== added) && split(x, y, x + removed, y + added)) return;
+      }
+      if (exact) append(left, right, base, delta, false);
       else blocks.push({ start: start + offset, removed, added, shift: initialShift + shift });
     }
     for (const change of editorLineChanges(before, after, budget)) {
