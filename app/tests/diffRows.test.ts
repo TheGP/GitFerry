@@ -205,6 +205,25 @@ test("route navigation follows renamed paths and distinguishes methods on the sa
   }
 });
 
+const budgetLog = (value: number) => `log(id, ${value}); //`.padEnd(1000, "x");
+
+test("route navigation ignores shared callback parameters and trailing comments with or without a word budget", () => {
+  for (const exhausted of [false, true]) {
+    const before = exhausted ? [budgetLog(1), "// routes"] : [];
+    const after = exhausted ? [budgetLog(2), budgetLog(3), "// routes"] : [];
+    checkNavigation([...before, 'router.register(PUBLIC, "/reports/monthly", serveReport);'],
+      [...after, 'router.register(PUBLIC, "/summary", serveReport);', 'router.register(PRIVATE, "/reports/monthly", serveReport); // staff only'],
+      [before.length + 1], [after.length + 2]);
+
+    const body = ["  return listUsers();", "});"];
+    for (const params of ["req, res, next", "request, response"]) {
+      checkNavigation([...before, 'router.register(GET, "/users", async (req, res) => {', ...body],
+        [...after, 'router.register(GET, "/stats", async (req, res) => {', "  return listStats();", "});",
+          `router.register(GET, "/v2/users", async (${params}) => {`, ...body], [before.length + 1], [after.length + 4]);
+    }
+  }
+});
+
 test("matching setting keys take priority over matching values", () => {
   const source = ['settings.set("width", defaultValue);'];
   const edited = 'settings.set("width", measuredWidth);', extra = 'settings.set("height", defaultValue);';
@@ -225,8 +244,7 @@ test("numeric, enum and constant keys stay with their edited handlers", () => {
 
 test("registration keys stay aligned beyond the word comparison budget", () => {
   // The two tied comparisons consume the budget before the first registration.
-  const log = (value: number) => `log(id, ${value}); //`.padEnd(1000, "x");
-  const before = [log(1)], after = [log(2), log(3)], from: number[] = [], to: number[] = [];
+  const before = [budgetLog(1)], after = [budgetLog(2), budgetLog(3)], from: number[] = [], to: number[] = [];
   assert.equal(before[0].length * (after[0].length + after[1].length), LINE_ALIGNMENT_BUDGET);
   for (let i = 0; i < 1000; i++) {
     from.push(before.length + 2);

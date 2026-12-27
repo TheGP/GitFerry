@@ -62,7 +62,7 @@ function lineMapper(blocks: EditBlock[]): LineMapper {
 const structural = /^[\s{}()\[\],;]*$/;
 const statement = /^(?:(?:await|const|let|var)\s+)?([\p{L}_$][\p{L}\p{N}_$.]*)(\(|\s*=(?![=>]))/u;
 const quotedKey = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*[,)]/;
-function callKey(name: string, args: string) {
+function callKey(name: string, args: string, useFallback: boolean) {
   const quoted = quotedKey.exec(args)?.[1];
   if (quoted || !/(?:^|\.)(?:set|register)$/.test(name)) return quoted;
   const first = /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u.exec(args);
@@ -71,14 +71,24 @@ function callKey(name: string, args: string) {
     const rest = args.slice(first[0].length);
     const route = quotedKey.exec(rest);
     if (route?.[1][1] === "/" && route[0].endsWith(",")) {
-      return { method: first[1], path: route[1].slice(1, -1), handler: rest.slice(route[0].length).trimStart() };
+      // Only a named handler is useful here. Inline callbacks often share their opening line.
+      const handler = useFallback && /^\s*([\p{L}_$][\p{L}\p{N}_$.]*)\s*[,)]/u.exec(rest.slice(route[0].length))?.[1];
+      return { method: first[1], path: route[1].slice(1, -1), handler };
     }
   }
   const key = first[1];
   if (/^-?\d/.test(key) || /(?:^|\.)\p{Lu}[\p{Lu}\p{N}_$]*$/u.test(key)) return key;
   if (/(?:^|\.)\p{Lu}[\p{L}\p{N}_$]*\.[^.]+$/u.test(key)) return key;
 }
-function statementScore(left: string, right: string) {
+function statementSimilarity(left: string, right: string) {
+  // Compare inline routes by their registration, ignoring changes to the callback parameters.
+  const callback = /,\s*(?:async\s*)?\([^()]*\)\s*=>\s*\{$/;
+  if (/\bregister\(/.test(left) && callback.test(left) && callback.test(right)) {
+    return lineSimilarity(left.replace(callback, ""), right.replace(callback, ""));
+  }
+  return lineSimilarity(left, right);
+}
+function statementScore(left: string, right: string, useFallback: boolean) {
   if (left === right) return structural.test(left) ? 0 : 3;
   if (/^return\b/.test(left) && /^return\b/.test(right)) return 1;
   const a = statement.exec(left);
@@ -86,15 +96,21 @@ function statementScore(left: string, right: string) {
   const b = statement.exec(right);
   if (!b || a[1] !== b[1] || a[2].trim() !== b[2].trim()) return 0;
   if (a[2] === "(") {
-    const key = callKey(a[1], left.slice(a[0].length));
+    const key = callKey(a[1], left.slice(a[0].length), useFallback);
     if (!key) return 1;
-    const other = callKey(b[1], right.slice(b[0].length));
+    const other = callKey(b[1], right.slice(b[0].length), useFallback);
     if (key === other) return 2;
     if (typeof key === "object" && typeof other === "object") {
       const sameMethod = key.method === other.method, samePath = key.path === other.path;
       if (sameMethod && samePath) return 2;
-      // A surviving handler can identify a changed scope or path even after the word budget runs out.
-      if ((sameMethod || samePath) && key.handler && key.handler === other.handler) return 1.5;
+      if (useFallback) {
+        // Without word comparisons, prefer a preserved route over a reused handler.
+        const sameHandler = key.handler && key.handler === other.handler;
+        if (samePath && sameHandler) return 1.5;
+        if (sameMethod && !key.handler && !other.handler &&
+          (key.path.endsWith(other.path) || other.path.endsWith(key.path))) return 1.5;
+        if (sameMethod && sameHandler) return 1.25;
+      }
     }
   }
   return 1;
@@ -193,19 +209,18 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
         let similarityGain = 0, bestSimilarityGain = 0;
         for (let i = 1; i <= limit && (!emit || removed !== added); i++) {
           const a = left[x + limit - i], b = right[y + limit - i];
-          const original = statementScore(a, b);
+          const shiftedLeft = left[endX - i], shiftedRight = right[endY - i];
+          const cost = a.length * b.length + shiftedLeft.length * shiftedRight.length;
+          const useFallback = emit && cost > similarityBudget;
+          const original = statementScore(a, b, useFallback);
           score += original;
           if (removed === added) continue;
-          const shiftedLeft = left[endX - i], shiftedRight = right[endY - i];
-          const shifted = statementScore(shiftedLeft, shiftedRight);
+          const shifted = statementScore(shiftedLeft, shiftedRight, useFallback);
           gain += (shifted || -1) - original;
           // Only break ties when emitting the chosen gaps. Bound word comparisons across the file.
-          if (emit && original === shifted && original > 0 && original < 3) {
-            const cost = a.length * b.length + shiftedLeft.length * shiftedRight.length;
-            if (cost <= similarityBudget) {
-              similarityBudget -= cost;
-              similarityGain += lineSimilarity(shiftedLeft, shiftedRight) - lineSimilarity(a, b);
-            }
+          if (emit && !useFallback && original === shifted && original > 0 && original < 3) {
+            similarityBudget -= cost;
+            similarityGain += statementSimilarity(shiftedLeft, shiftedRight) - statementSimilarity(a, b);
           }
           if (gain > bestGain || gain === bestGain && similarityGain > bestSimilarityGain) {
             bestGain = gain;
