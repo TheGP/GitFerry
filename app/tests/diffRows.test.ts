@@ -234,6 +234,10 @@ test("registration keys stay aligned beyond the word comparison budget", () => {
     before.push(`// group ${i}`, `settings.register("source.${i}", options);`);
     after.push(`// group ${i}`, `settings.register("extra.${i}", flags);`, `settings.register("source.${i}", options, meta);`);
   }
+  before.push("// catalog", 'router.register(PUBLIC, "/catalog", listEntries);');
+  after.push("// catalog", 'router.register(PUBLIC, "/details", showDetails);', 'router.register(PRIVATE, "/catalog", listEntries);');
+  from.push(before.length);
+  to.push(after.length);
   checkNavigation(before, after, from, to);
 });
 

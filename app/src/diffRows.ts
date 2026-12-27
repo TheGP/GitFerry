@@ -67,10 +67,12 @@ function callKey(name: string, args: string) {
   if (quoted || !/(?:^|\.)(?:set|register)$/.test(name)) return quoted;
   const first = /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u.exec(args);
   if (!first) return;
-  // Match the method and path together. If either changes, compare the full calls.
   if (name.endsWith("register")) {
-    const route = quotedKey.exec(args.slice(first[0].length));
-    if (route?.[1][1] === "/" && route[0].endsWith(",")) return first[1] + route[1].slice(1, -1);
+    const rest = args.slice(first[0].length);
+    const route = quotedKey.exec(rest);
+    if (route?.[1][1] === "/" && route[0].endsWith(",")) {
+      return { method: first[1], path: route[1].slice(1, -1), handler: rest.slice(route[0].length).trimStart() };
+    }
   }
   const key = first[1];
   if (/^-?\d/.test(key) || /(?:^|\.)\p{Lu}[\p{Lu}\p{N}_$]*$/u.test(key)) return key;
@@ -85,7 +87,15 @@ function statementScore(left: string, right: string) {
   if (!b || a[1] !== b[1] || a[2].trim() !== b[2].trim()) return 0;
   if (a[2] === "(") {
     const key = callKey(a[1], left.slice(a[0].length));
-    if (key && key === callKey(b[1], right.slice(b[0].length))) return 2;
+    if (!key) return 1;
+    const other = callKey(b[1], right.slice(b[0].length));
+    if (key === other) return 2;
+    if (typeof key === "object" && typeof other === "object") {
+      const sameMethod = key.method === other.method, samePath = key.path === other.path;
+      if (sameMethod && samePath) return 2;
+      // A surviving handler can identify a changed scope or path even after the word budget runs out.
+      if ((sameMethod || samePath) && key.handler && key.handler === other.handler) return 1.5;
+    }
   }
   return 1;
 }
@@ -190,7 +200,7 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
           const shifted = statementScore(shiftedLeft, shiftedRight);
           gain += (shifted || -1) - original;
           // Only break ties when emitting the chosen gaps. Bound word comparisons across the file.
-          if (emit && original === shifted && (original === 1 || original === 2)) {
+          if (emit && original === shifted && original > 0 && original < 3) {
             const cost = a.length * b.length + shiftedLeft.length * shiftedRight.length;
             if (cost <= similarityBudget) {
               similarityBudget -= cost;
