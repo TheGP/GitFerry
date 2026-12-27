@@ -59,6 +59,11 @@ function lineMapper(blocks: EditBlock[]): LineMapper {
 
 // A brace or blank line between two edits can belong to a different nesting level.
 const structural = /^[\s{}()\[\],;]*$/;
+function sameStatement(left: string, right: string) {
+  if (left === right) return !structural.test(left);
+  const call = /^(?:await\s+)?[\p{L}_$][\p{L}\p{N}_$.]*\(/u.exec(left);
+  return !!call && right.startsWith(call[0]);
+}
 function structuralGap(lines: string[], from: number, to: number) {
   let blank = true;
   for (let i = from; i < to; i++) {
@@ -111,13 +116,22 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
       const left = exact ? before.slice(oldStart, oldStart + removed).map(trim) : before;
       const right = exact ? after.slice(newStart, newStart + added).map(trim) : after;
       const base = exact ? offset + oldStart : offset, delta = exact ? initialShift + shift : initialShift;
-      // One preserved statement outweighs every positional replacement in this block.
-      function score(x: number, y: number, endX: number, endY: number) {
-        let total = 0;
-        for (; x < endX && y < endY; x++, y++) {
-          if (!structural.test(left[x]) && !structural.test(right[y])) total += left[x] === right[y] ? removed + added : 1;
+      // Compare and emit the same alignment. Keep matching calls at both ends
+      // when an insertion or deletion changes the length of the gap.
+      function alignGap(x: number, y: number, endX: number, endY: number, emit = false) {
+        let prefix = 0, matches = 0;
+        if (endX - x !== endY - y) {
+          const limit = Math.min(endX - x, endY - y);
+          while (prefix < limit && sameStatement(left[x + prefix], right[y + prefix])) prefix++;
+          while (prefix + matches < limit && sameStatement(left[endX - 1], right[endY - 1])) { endX--; endY--; matches++; }
         }
-        return total;
+        if (emit) {
+          // Keep the prefix in the replacement so shorter edits still clamp to its last line.
+          if (x < endX || y < endY) blocks.push({ start: base + x + 1, removed: endX - x, added: endY - y, shift: delta + y - x });
+        } else {
+          for (let i = prefix; x + i < endX && y + i < endY; i++) if (sameStatement(left[x + i], right[y + i])) matches++;
+        }
+        return prefix + matches;
       }
       // Prefer surviving statements, then match braces and blank lines inside
       // their gaps. If a repeated call disappeared, try the separators alone.
@@ -128,16 +142,14 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
         if (!shared) {
           let paired = 0;
           for (let i = 0; i <= a.length; i++) {
-            paired += score(i ? a[i - 1] + 1 : x, i ? b[i - 1] + 1 : y, a[i] ?? endX, b[i] ?? endY);
+            paired += alignGap(i ? a[i - 1] + 1 : x, i ? b[i - 1] + 1 : y, a[i] ?? endX, b[i] ?? endY);
           }
-          if (paired < score(x, y, endX, endY)) return false;
+          if (paired < alignGap(x, y, endX, endY)) return false;
         }
         for (let i = 0; i <= a.length; i++) {
           const nextX = a[i] ?? endX, nextY = b[i] ?? endY;
           const splitGap = shared && x < nextX && y < nextY && split(x, y, nextX, nextY);
-          if (!splitGap && (x < nextX || y < nextY)) {
-            blocks.push({ start: base + x + 1, removed: nextX - x, added: nextY - y, shift: delta + y - x });
-          }
+          if (!splitGap) alignGap(x, y, nextX, nextY, true);
           x = nextX + 1;
           y = nextY + 1;
         }
@@ -149,10 +161,12 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
         for (let i = x; i < x + removed; i++) if (!structural.test(left[i])) old.add(left[i]);
         for (let i = y; i < y + added; i++) if (old.has(right[i])) shared.add(right[i]);
         if (shared.size && split(x, y, x + removed, y + added, shared)) return;
-        if (!exact && split(x, y, x + removed, y + added)) return;
+        if (!exact) {
+          if (!split(x, y, x + removed, y + added)) alignGap(x, y, x + removed, y + added, true);
+          return;
+        }
       }
-      if (exact) append(left, right, base, delta, false);
-      else blocks.push({ start: start + offset, removed, added, shift: initialShift + shift });
+      append(left, right, base, delta, false);
     }
     for (const change of editorLineChanges(before, after, budget)) {
       const start = change.removed?.startLine ?? change.startLine - shift;

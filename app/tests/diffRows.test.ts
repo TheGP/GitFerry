@@ -31,6 +31,7 @@ test("reindentation keeps distinct positions and a shorter replacement clamps to
   const text = "@@ -7,5 +7,5 @@\n start\n-  load()\n-  run()\n-  write()\n+    load()\n+    run()\n+    write()\n end\n@@ -21,3 +21,2 @@\n-a\n-b\n-c\n+x\n+y\n";
   const map = workingLineMapper({ text, truncated: false });
   assert.deepEqual(map([10, 8, 9, 21, 22, 23, 24]), [10, 8, 9, 21, 22, 22, 23]);
+  assert.deepEqual(draftLineMapper("load(1);\nwrite();", { text: "load(2);" })([1, 2]), [1, 1]);
 });
 
 test("draft mapping uses the clicked source and invalidates on either text change", () => {
@@ -110,6 +111,44 @@ test("an unchanged call follows a blank line moved across it", () => {
     assert.deepEqual(map([1, 2, 4]), [1, 3, 4]);
   }
   assert.deepEqual(draftLineMapper(text, { text: source })([3]), [2]);
+});
+
+function checkNavigation(before: string[], after: string[], from: number[], to: number[]) {
+  function check(left: string[], right: string[], lines: number[], expected: number[]) {
+    const text = [`@@ -1,${left.length} +1,${right.length} @@`, ...left.map(line => "-" + line), ...right.map(line => "+" + line)].join("\n");
+    assert.deepEqual(workingLineMapper({ text, truncated: false })(lines), expected);
+    assert.deepEqual(draftLineMapper(left.join("\n"), { text: right.join("\n") })(lines), expected);
+  }
+  check(before, after, from, to);
+  check(after, before, to, from);
+}
+
+test("a call moved across a blank line preserves neighboring edited calls", () => {
+  const before = ["start();", "configureA(1);", "reset();", "", "prepareB(1);", "runB(1);", "saveB(1);", "end();"];
+  const after = ["start();", "configureA(2);", "runA(2);", "", "reset();", "runB(2);", "saveB(2);", "end();"];
+  checkNavigation(before, after, [2, 3, 6, 7], [2, 5, 6, 7]);
+});
+
+test("insertions inside a nested condition preserve the edited call outside it", () => {
+  const before = ["if (ready) {", "  if (valid) {", "    work();", "  }", "  send(1);", "  save(1);", "  finish();", "}"];
+  const after = ["if (enabled) {", "  if (ready) {", "    if (valid) {", "      work();", "      audit();",
+    "      trace();", "      report();", "    }", "    send(2);", "    finish();", "  }", "}"];
+  checkNavigation(before, after, [3, 4, 5, 7], [4, 8, 9, 10]);
+});
+
+test("a repeated call after an insertion stays in its own group", () => {
+  const before: string[] = [], after: string[] = [], from: number[] = [], to: number[] = [];
+  for (let i = 0; i < 60; i++) {
+    from.push(before.length + 1);
+    to.push(after.length + 1);
+    if (i !== 30) {
+      from.push(before.length + 2);
+      to.push(after.length + 3);
+    }
+    before.push(`prepare(${i}, false);`, "commit();", "");
+    after.push(`  prepare(${i}, true);`, `  verify(${i});`, i === 30 ? "  rollback();" : "  commit();", "");
+  }
+  checkNavigation(before, after, from, to);
 });
 
 test("matching returns in separate blank-delimited branches stay independent", () => {
