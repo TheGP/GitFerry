@@ -198,8 +198,10 @@ test("matching setting keys take priority over matching values", () => {
   checkNavigation(source, [edited, extra], [1], [1]);
 });
 
-test("numeric and enum keys stay with their edited handlers", () => {
-  for (const [key, other] of [["404", "500"], ["Status.NotFound", "Status.ServerError"]]) {
+test("numeric, enum and constant keys stay with their edited handlers", () => {
+  for (const [key, other] of [["404", "500"], ["Status.NotFound", "Status.ServerError"],
+    ["api.Status.NotFound", "api.Status.ServerError"], ["api.Status.NotFound", "other.Status.NotFound"],
+    ["NOT_FOUND", "SERVER_ERROR"]]) {
     const source = [`handlers.set(${key}, fallbackHandler);`];
     const edited = `handlers.set(${key}, missingHandler);`, extra = `handlers.set(${other}, fallbackHandler);`;
     checkNavigation(source, [extra, edited], [1], [2]);
@@ -251,11 +253,15 @@ test("commented braces do not hide the next case", () => {
 
 test("a default property does not separate a call from its replacement", () => {
   checkNavigation(["save(record);"], ["configure({", "  default: true,", "});", "save(record, options);"], [1], [4]);
+  checkNavigation(["configure({", "  enabled: true", "}, oldOptions);", "save(record);"],
+    ["configure({", "  enabled: false,", "  default: getDefault()", "}, newOptions);", "save(record, options);"], [4], [5]);
 });
 
 test("an edited return follows an inserted switch", () => {
-  checkNavigation(["return render(data);"],
-    ["switch (mode) {", '  case "debug":', "    trace(data);", "    break;", "}", "return render(data, options);"], [1], [6]);
+  for (const header of ["switch (mode) {", 'switch (path.replace(/^\\//, "")) {']) {
+    checkNavigation(["return render(data);"],
+      [header, '  case "debug":', "    trace(data);", "    break;", "}", "return render(data, options);"], [1], [6]);
+  }
 });
 
 test("edited assignments follow their targets across a relocated brace", () => {

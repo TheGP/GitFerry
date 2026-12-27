@@ -22,6 +22,7 @@ type WordComparison = { ranges: [WordRange[], WordRange[]]; similarity: number; 
 const MIN_SIMILARITY = 0.4;
 const MIN_SHIFTED_SIMILARITY = 0.85;
 export const LINE_ALIGNMENT_BUDGET = 2_000_000;
+export const MAX_MASK_LENGTH = 100_000;
 const MAX_LINE_PAIRS = 512;
 
 const grammarByExtension: Record<string, string> = {
@@ -31,6 +32,19 @@ const grammarByExtension: Record<string, string> = {
   bash: "bash", yml: "yaml", yaml: "yaml", go: "go", md: "markdown",
   toml: "toml", sql: "sql", css: "css", html: "markup", xml: "markup",
 };
+
+// Keep source offsets while hiding braces inside comments, strings, templates and regex literals.
+function maskTokens(tokens: Prism.TokenStream): string {
+  if (typeof tokens === "string") return tokens;
+  if (Array.isArray(tokens)) return tokens.map(maskTokens).join("");
+  const text = maskTokens(tokens.content);
+  return ["comment", "string", "template-string", "regex"].includes(tokens.type) ? text.replace(/[^\n]/g, " ") : text;
+}
+
+export function maskCode(text: string) {
+  try { return maskTokens(Prism.tokenize(text, Prism.languages.typescript)); }
+  catch { return ""; } // Skip structural matching if a fragment cannot be tokenized.
+}
 
 function grammarFor(path: string): Prism.Grammar | undefined {
   const extension = path.split(".").pop()?.toLowerCase() ?? "";

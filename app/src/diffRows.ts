@@ -1,5 +1,5 @@
 import { editorLineChanges } from "./editorChanges.ts";
-import { LINE_ALIGNMENT_BUDGET, lineSimilarity } from "./diffHighlight.ts";
+import { LINE_ALIGNMENT_BUDGET, MAX_MASK_LENGTH, lineSimilarity, maskCode } from "./diffHighlight.ts";
 
 export function parseDiffLines(value: { text: string } | null, target?: string) {
   let hunk = -1;
@@ -63,10 +63,13 @@ const structural = /^[\s{}()\[\],;]*$/;
 const statement = /^(?:(?:await|const|let|var)\s+)?([\p{L}_$][\p{L}\p{N}_$.]*)(\(|\s*=(?![=>]))/u;
 const quotedKey = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*[,)]/;
 function callKey(name: string, args: string) {
-  // Bare variables can be shared scopes. Prefer only numeric literals and enum members here.
   const quoted = quotedKey.exec(args)?.[1];
   if (quoted || !/(?:^|\.)(?:set|register)$/.test(name)) return quoted;
-  return /^\s*(-?\d+(?:\.\d+)?|\p{Lu}[\p{L}\p{N}_$]*\.[\p{L}_$][\p{L}\p{N}_$]*)\s*,/u.exec(args)?.[1];
+  // Keep the full namespace for comparisons, but let ordinary scope variables tie.
+  const key = /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u.exec(args)?.[1];
+  if (!key) return;
+  if (/^-?\d/.test(key) || /(?:^|\.)\p{Lu}[\p{Lu}\p{N}_$]*$/u.test(key)) return key;
+  if (/(?:^|\.)\p{Lu}[\p{L}\p{N}_$]*\.[^.]+$/u.test(key)) return key;
 }
 function statementScore(left: string, right: string) {
   if (left === right) return structural.test(left) ? 0 : 3;
@@ -82,27 +85,26 @@ function statementScore(left: string, right: string) {
   return 1;
 }
 function nextCase(lines: string[], from: number, end: number) {
-  // Labels inside a newly inserted block do not end the surrounding branch.
-  let depth = 0, inComment = false;
+  // Tokenize only bounded gaps that can contain a label.
+  let size = 0, candidate = false;
   for (let i = from; i < end; i++) {
-    let line = lines[i];
-    if (inComment) {
-      const close = line.indexOf("*/");
-      if (close < 0) continue;
-      line = line.slice(close + 2).trimStart();
-      inComment = false;
+    size += lines[i].length + 1;
+    if (size > MAX_MASK_LENGTH) return end;
+    if (lines[i].includes(":") && /\b(?:case|default)\b/.test(lines[i])) candidate = true;
+  }
+  if (!candidate) return end;
+  const code = maskCode(lines.slice(from, end).join("\n")).split("\n");
+  let depth = 0, afterComma = false;
+  for (let i = 0; i < code.length; i++) {
+    const line = code[i].trim();
+    if (!line) continue;
+    // A gap can start inside an object literal, after its opening brace.
+    if (!depth && !afterComma && /^(?:case\b.+|default\s*):/.test(line)) return from + i;
+    for (const char of line) {
+      if (char === "{") depth++;
+      if (char === "}" && depth) depth--;
     }
-    if (line.includes("//") || line.includes("/*")) {
-      // Keep URLs intact and consume unfinished strings through the end of the line.
-      line = line.replace(/"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|`(?:[^`\\]|\\.)*`?|\/\/.*|\/\*.*?(?:\*\/|$)/g, token => {
-        if (!token.startsWith("/")) return token;
-        inComment = token.startsWith("/*") && !token.endsWith("*/");
-        return " ";
-      }).trim();
-    }
-    if (depth && line.startsWith("}")) depth--;
-    if (!depth && /^(?:case\b.+:|default\s*:(?:.*[;)]$|\s*(?:$|\{|return\b|throw\b|break\b)))/.test(line)) return i;
-    if (line.endsWith("{")) depth++;
+    afterComma = line.endsWith(",");
   }
   return end;
 }

@@ -1,19 +1,10 @@
-import Prism from "prismjs";
-import "prismjs/components/prism-typescript.js";
+import { MAX_MASK_LENGTH, maskCode } from "./diffHighlight.ts";
 import { parseDiffLines } from "./diffRows.ts";
 
 export type MoveLocation = { file: string; line: number; endLine: number; name: string; side: "old" | "new" };
 export type CodeMove = { from: MoveLocation; to: MoveLocation; edited: boolean };
 export type MoveDiff = { file: string; text: string; truncated: boolean };
 type Block = { location: MoveLocation; body: string; pairs: Set<string> };
-
-// Keep source offsets while hiding braces inside comments, strings, templates and regex literals.
-function maskTokens(tokens: Prism.TokenStream): string {
-  if (typeof tokens === "string") return tokens;
-  if (Array.isArray(tokens)) return tokens.map(maskTokens).join("");
-  const text = maskTokens(tokens.content);
-  return ["comment", "string", "template-string", "regex"].includes(tokens.type) ? text.replace(/[^\n]/g, " ") : text;
-}
 
 function bodyPairs(body: string): Set<string> {
   // Case/underscore normalization recognizes parameters extracted from constants (LOG_PREFIX -> logPrefix).
@@ -23,8 +14,8 @@ function bodyPairs(body: string): Set<string> {
 
 function functionsInRun(file: string, side: "old" | "new", firstLine: number, lines: string[]): Block[] {
   const text = lines.join("\n");
-  if (text.length > 100_000 || !/\bfunction\b/.test(text)) return [];
-  const mask = maskTokens(Prism.tokenize(text, Prism.languages.typescript));
+  if (text.length > MAX_MASK_LENGTH || !/\bfunction\b/.test(text)) return [];
+  const mask = maskCode(text);
   const declarations = [...mask.matchAll(/^[ \t]*(?:(?:export|default|async)\s+)*function\s*\*?\s*([\w$]+)\s*(?=[<(])/gm)];
   const blocks: Block[] = [];
   for (let index = 0; index < declarations.length; index++) {
