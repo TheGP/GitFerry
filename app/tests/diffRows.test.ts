@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { LINE_ALIGNMENT_BUDGET } from "../src/diffHighlight.ts";
 import { draftLineMapper, parseDiffLines, workingLineMapper } from "../src/diffRows.ts";
 
 test("untracked patches retain literal text and physical line numbers", () => {
@@ -180,6 +181,8 @@ test("an isolated matching method name cannot shift unrelated replacements", () 
 });
 
 test("ambiguous calls use the whole statement including quoted commas and later arguments", () => {
+  checkNavigation(['log(context, "upload completed", itemId);'],
+    ['log(context, "startup");', 'log(requestContext, "upload completed", itemId);'], [1], [2]);
   checkNavigation(["const size = 10;", 'logger.info("batch, size", size);'],
     ["const size = 20;", 'logger.info("batch, started");', 'logger.info("batch, size", size, unit);'], [1, 2], [1, 3]);
   checkNavigation(["const id = 1;", 'log(id, "started");', 'log(id, "finished");'],
@@ -194,7 +197,10 @@ test("matching setting keys take priority over matching values", () => {
 });
 
 test("registration keys stay aligned beyond the word comparison budget", () => {
-  const before: string[] = [], after: string[] = [], from: number[] = [], to: number[] = [];
+  // The two tied comparisons consume the budget before the first registration.
+  const log = (value: number) => `log(id, ${value}); //`.padEnd(1000, "x");
+  const before = [log(1)], after = [log(2), log(3)], from: number[] = [], to: number[] = [];
+  assert.equal(before[0].length * (after[0].length + after[1].length), LINE_ALIGNMENT_BUDGET);
   for (let i = 0; i < 1000; i++) {
     from.push(before.length + 2);
     to.push(after.length + 3);
@@ -206,6 +212,14 @@ test("registration keys stay aligned beyond the word comparison budget", () => {
 
 test("a changed return follows an edited call after an insertion", () => {
   checkNavigation(["send(1);", "return 1;"], ["audit();", "send(2);", "return 2;"], [1, 2], [2, 3]);
+});
+
+test("an edited return stays in its switch case when a similar case is added", () => {
+  const start = ["switch (type) {", '  case "user":'];
+  const end = ["  default:", "    return unknown;", "}"];
+  const before = [...start, "    return formatUser(user);", ...end];
+  const after = [...start, "    return formatUserV2(user, options);", '  case "guest":', "    return formatUser(guest);", ...end];
+  checkNavigation(before, after, [3, 4, 5], [3, 6, 7]);
 });
 
 test("edited assignments follow their targets across a relocated brace", () => {

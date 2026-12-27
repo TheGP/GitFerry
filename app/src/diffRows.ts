@@ -61,7 +61,7 @@ function lineMapper(blocks: EditBlock[]): LineMapper {
 // A brace or blank line between two edits can belong to a different nesting level.
 const structural = /^[\s{}()\[\],;]*$/;
 const statement = /^(?:(?:await|const|let|var)\s+)?([\p{L}_$][\p{L}\p{N}_$.]*)(\(|\s*=(?![=>]))/u;
-const firstArgument = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[\p{L}\p{N}_$.]+)\s*[,)]/u;
+const quotedKey = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*[,)]/;
 function statementScore(left: string, right: string) {
   if (left === right) return structural.test(left) ? 0 : 3;
   if (/^return\b/.test(left) && /^return\b/.test(right)) return 1;
@@ -69,12 +69,16 @@ function statementScore(left: string, right: string) {
   if (!a) return 0;
   const b = statement.exec(right);
   if (!b || a[1] !== b[1] || a[2].trim() !== b[2].trim()) return 0;
-  // Simple keys remain available even when the document's word comparison budget runs out.
+  // Shared context variables are ambiguous. Only prioritize literal string keys.
   if (a[2] === "(") {
-    const key = firstArgument.exec(left.slice(a[0].length))?.[1];
-    if (key && key === firstArgument.exec(right.slice(b[0].length))?.[1]) return 2;
+    const key = quotedKey.exec(left.slice(a[0].length))?.[1];
+    if (key && key === quotedKey.exec(right.slice(b[0].length))?.[1]) return 2;
   }
   return 1;
+}
+function nextCase(lines: string[], from: number, end: number) {
+  for (let i = from; i < end; i++) if (/^(?:case\b.+|default\s*):/.test(lines[i])) return i;
+  return end;
 }
 function structuralGap(lines: string[], from: number, to: number) {
   let blank = true;
@@ -130,8 +134,15 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
       const right = exact ? after.slice(newStart, newStart + added).map(trim) : after;
       const base = exact ? offset + oldStart : offset, delta = exact ? initialShift + shift : initialShift;
       // Charge unmatched lines against a shift so one weak match cannot move a whole block.
-      function alignGap(x: number, y: number, endX: number, endY: number, emit = false) {
+      function alignGap(x: number, y: number, endX: number, endY: number, emit = false): number {
         const removed = endX - x, added = endY - y, limit = Math.min(removed, added);
+        // Align the edited branch separately from any new or removed cases that follow it.
+        if (limit && removed !== added) {
+          const a = nextCase(left, x, endX), b = nextCase(right, y, endY);
+          if (a > x && b > y && (a === endX) !== (b === endY)) {
+            return alignGap(x, y, a, b, emit) + alignGap(a, b, endX, endY, emit);
+          }
+        }
         let score = 0, gain = 0, bestGain = 0, suffix = 0;
         let similarityGain = 0, bestSimilarityGain = 0;
         for (let i = 1; i <= limit && (!emit || removed !== added); i++) {
