@@ -88,6 +88,21 @@ test("wrapping nested code keeps statements aligned across matching braces", () 
   assert.deepEqual(draftLineMapper(text, { text: source })([2, 3, 4, 6]), [1, 2, 3, 5]);
 });
 
+test("nested wrapping follows a statement across an intervening changed call", () => {
+  const before = ["if (ready) {", "  if (active) {", "    if (valid) {", "      run();", "    }", "    old();", "  }", "  finish();", "}"];
+  const after = ["if (outer) {", "  if (inner) {", ...before.map(line => "    " + line.replace("old();", "next();")), "  }", "}"];
+  const patch = ["@@ -1,9 +1,13 @@", ...before.slice(0, 4).map(line => "-" + line),
+    ...after.slice(0, 10).map(line => "+" + line), "     }", "-    old();", "   }", "-  finish();", " }"].join("\n");
+  const source = before.join("\n"), text = after.join("\n");
+  for (const map of [draftLineMapper(source, { text }), workingLineMapper({ text: patch, truncated: false })]) {
+    assert.deepEqual(map([4, 6, 8]), [6, 8, 10]);
+  }
+  assert.deepEqual(draftLineMapper(text, { text: source })([6, 8, 10]), [4, 6, 8]);
+  // With only one wrapper, the final call competes with a single closing brace.
+  const single = ["if (outer) {", ...before.map(line => "  " + line.replace("old();", "next();")), "}"];
+  assert.deepEqual(draftLineMapper(single.join("\n"), { text: source })([5, 9]), [4, 8]);
+});
+
 test("replacement blocks consume the same comparison budget", () => {
   const block = ["-old", "+new", " context"];
   const cost = (count: number) => {
@@ -123,6 +138,21 @@ test("blank-separated replacements retain their boundaries with limited comparis
   const draft = draftLineMapper(before.join("\n"), { text: after.join("\n") });
   for (const map of [draft, workingLineMapper(patch), workingLineMapper(patch, { remaining: 0 })]) {
     assert.deepEqual(map([1, 3, 5, 119]), [1, 4, 7, 178]);
+  }
+});
+
+test("moved blank lines cannot displace repeated calls after the comparison budget runs out", () => {
+  const prefix = (name: string) => Array.from({ length: 120 }, (_, i) => `${name}(${i});`);
+  const calls = ["open();", "save();"];
+  const before = ["beginOld();", "// a", ...calls, "", ...calls, "", ...calls, "// b", "endOld();"];
+  const after = ["beginNew();", "", ...calls, "// c", ...calls, "// d", ...calls, "", "endNew();"].map(line => "  " + line);
+  const source = [...prefix("old"), "start();", ...before].join("\n");
+  const text = [...prefix("next"), "start();", ...after].join("\n");
+  const patch = ["@@ -1,133 +1,133 @@", ...prefix("-old"), ...prefix("+next"), " start();",
+    ...before.map(line => "-" + line), ...after.map(line => "+" + line)].join("\n");
+  const lines = [124, 125, 127, 128, 130, 131];
+  for (const map of [draftLineMapper(source, { text }), workingLineMapper({ text: patch, truncated: false })]) {
+    assert.deepEqual(map(lines), lines);
   }
 });
 

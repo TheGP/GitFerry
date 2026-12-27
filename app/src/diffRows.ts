@@ -63,45 +63,54 @@ function structuralGap(lines: string[], from: number, to: number) {
   for (let i = from; i < to; i++) if (!structural.test(lines[i])) return false;
   return true;
 }
-// The bounded diff can return a single replacement when none of its separators
-// are unique. Retain the boundaries if the entire separator sequence agrees.
-function separators(lines: string[], start: number, count: number) {
+function anchors(lines: string[], shared: Set<string>) {
   const positions: number[] = [];
-  for (let i = 0; i < count; i++) if (structural.test(lines[start + i])) positions.push(i);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (shared.size ? shared.has(line) : structural.test(line)) positions.push(i);
+  }
   return positions;
 }
 function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
   const trim = (line: string) => line.trim();
   return function append(before: string[], after: string[], offset = 0, initialShift = 0, exact = true) {
-    let shift = 0, pending: EditBlock | undefined;
+    let shift = 0;
+    type Pending = EditBlock & { merged?: boolean };
+    const pending: Pending[] = [];
     const oldLines = (b: EditBlock) => before.slice(b.start - 1, b.start - 1 + b.removed).map(trim);
     const newLines = (b: EditBlock) => after.slice(b.start - 1 + b.shift, b.start - 1 + b.shift + b.added).map(trim);
-    // Keep exact boundaries unless a statement crosses one when reindented.
-    // Extend the sets incrementally so long chains of edits stay linear.
-    let deleted: Set<string> | undefined, inserted: Set<string> | undefined;
-    function crossesBoundary(left: EditBlock, right: EditBlock) {
-      const removed = oldLines(right), added = newLines(right);
-      deleted ??= new Set(oldLines(left));
-      inserted ??= new Set(newLines(left));
-      const matches = (lines: string[], other: Set<string>) => lines.some(line => other.has(line) && !structural.test(line));
-      if (!matches(removed, inserted) && !matches(added, deleted)) return false;
-      for (const line of removed) deleted.add(line);
-      for (const line of added) inserted.add(line);
-      return true;
+    // A reindented statement can span multiple brace-separated edits. Remember
+    // its block so we merge only the intervening boundaries, in linear time.
+    const deleted = new Map<string, number>(), inserted = new Map<string, number>();
+    function track(block: EditBlock) {
+      let first = block.start;
+      for (const line of oldLines(block)) if (!structural.test(line)) {
+        first = Math.min(first, inserted.get(line) ?? first);
+        deleted.set(line, block.start);
+      }
+      for (const line of newLines(block)) if (!structural.test(line)) {
+        first = Math.min(first, deleted.get(line) ?? first);
+        inserted.set(line, block.start);
+      }
+      return first;
     }
-    function flush(block: EditBlock) {
+    function flush(block: Pending) {
       const { start, shift, removed, added } = block;
-      if (exact && removed && added && (removed > 1 || added > 1)) {
-        append(oldLines(block), newLines(block), offset + start - 1, initialShift + shift, false);
+      if (!removed || !added || (removed === 1 && added === 1)) {
+        blocks.push({ start: start + offset, removed, added, shift: initialShift + shift });
         return;
       }
-      if (!exact && removed > 1 && added > 1) {
-        const a = start - 1, b = a + shift;
-        const left = separators(before, a, removed), right = separators(after, b, added);
-        if (left.length && left.length === right.length && left.every((x, i) => before[a + x] === after[b + right[i]])) {
+      const left = oldLines(block), right = newLines(block);
+      // Prefer ordered statements over ambiguous braces when joining edits
+      // or when the bounded comparison left repeated lines unmatched.
+      if (block.merged || !exact) {
+        const old = new Set(left);
+        const shared = new Set(right.filter(line => old.has(line) && !structural.test(line)));
+        const a = anchors(left, shared), b = anchors(right, shared);
+        if (a.length && a.length === b.length && a.every((x, i) => left[x] === right[b[i]])) {
           let x = 0, y = 0;
-          for (let i = 0; i <= left.length; i++) {
-            const endX = left[i] ?? removed, endY = right[i] ?? added;
+          for (let i = 0; i <= a.length; i++) {
+            const endX = a[i] ?? removed, endY = b[i] ?? added;
             if (x !== endX || y !== endY) blocks.push({ start: start + offset + x, removed: endX - x, added: endY - y, shift: initialShift + shift + y - x });
             x = endX + 1;
             y = endY + 1;
@@ -109,26 +118,34 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
           return;
         }
       }
-      blocks.push({ start: start + offset, removed, added, shift: initialShift + shift });
+      if (exact) append(left, right, offset + start - 1, initialShift + shift, false);
+      else blocks.push({ start: start + offset, removed, added, shift: initialShift + shift });
     }
     for (const change of editorLineChanges(before, after, budget)) {
       const start = change.removed?.startLine ?? change.startLine - shift;
       const removed = change.removed?.lines.length ?? 0;
       const added = change.kind === "removed" ? 0 : change.endLine - change.startLine + 1;
-      const current = { start, removed, added, shift };
-      if (exact && pending && structuralGap(before, pending.start - 1 + pending.removed, start - 1)
-        && crossesBoundary(pending, current)) {
-        const gap = start - pending.start - pending.removed;
-        pending.removed += gap + removed;
-        pending.added += gap + added;
-      } else {
-        if (pending) flush(pending);
-        pending = current;
-        deleted = inserted = undefined;
+      let current: Pending = { start, removed, added, shift };
+      const previous = pending[pending.length - 1];
+      if (exact && previous && structuralGap(before, previous.start - 1 + previous.removed, start - 1)) {
+        if (!deleted.size && !inserted.size) track(previous);
+        const first = track(current);
+        if (first < start) {
+          while (current.start > first) current = pending.pop()!;
+          current.merged = true;
+          current.removed = start + removed - current.start;
+          current.added = start + shift + added - current.start - current.shift;
+        }
+      } else if (previous) {
+        pending.forEach(flush);
+        pending.length = 0;
+        deleted.clear();
+        inserted.clear();
       }
+      pending.push(current);
       shift += added - removed;
     }
-    if (pending) flush(pending);
+    pending.forEach(flush);
   };
 }
 
