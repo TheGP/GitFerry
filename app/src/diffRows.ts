@@ -65,9 +65,14 @@ const quotedKey = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*[,)]/;
 function callKey(name: string, args: string) {
   const quoted = quotedKey.exec(args)?.[1];
   if (quoted || !/(?:^|\.)(?:set|register)$/.test(name)) return quoted;
-  // Keep the full namespace for comparisons, but let ordinary scope variables tie.
-  const key = /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u.exec(args)?.[1];
-  if (!key) return;
+  const first = /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u.exec(args);
+  if (!first) return;
+  // In register(scope, "/path", handler), the scope can change independently.
+  if (name.endsWith("register")) {
+    const route = quotedKey.exec(args.slice(first[0].length));
+    if (route?.[1][1] === "/" && route[0].endsWith(",")) return route[1];
+  }
+  const key = first[1];
   if (/^-?\d/.test(key) || /(?:^|\.)\p{Lu}[\p{Lu}\p{N}_$]*$/u.test(key)) return key;
   if (/(?:^|\.)\p{Lu}[\p{L}\p{N}_$]*\.[^.]+$/u.test(key)) return key;
 }
@@ -90,21 +95,24 @@ function nextCase(lines: string[], from: number, end: number) {
   for (let i = from; i < end; i++) {
     size += lines[i].length + 1;
     if (size > MAX_MASK_LENGTH) return end;
-    if (lines[i].includes(":") && /\b(?:case|default)\b/.test(lines[i])) candidate = true;
+    if (!candidate && lines[i].includes(":") && /(?:^|\*\/\s*)(?:case|default)\b/.test(lines[i])) candidate = true;
   }
   if (!candidate) return end;
   const code = maskCode(lines.slice(from, end).join("\n")).split("\n");
-  let depth = 0, afterComma = false;
+  let depth = 0, previous = "";
   for (let i = 0; i < code.length; i++) {
     const line = code[i].trim();
     if (!line) continue;
     // A gap can start inside an object literal, after its opening brace.
-    if (!depth && !afterComma && /^(?:case\b.+|default\s*):/.test(line)) return from + i;
+    if (!depth && !previous.endsWith(",") && /^(?:case\b.+|default\s*):/.test(line)) {
+      // Leading comments alone do not form a branch to align.
+      return previous ? from + i : from;
+    }
     for (const char of line) {
       if (char === "{") depth++;
       if (char === "}" && depth) depth--;
     }
-    afterComma = line.endsWith(",");
+    previous = line;
   }
   return end;
 }

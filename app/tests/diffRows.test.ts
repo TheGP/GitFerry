@@ -183,6 +183,8 @@ test("an isolated matching method name cannot shift unrelated replacements", () 
 test("ambiguous calls use the whole statement including quoted commas and later arguments", () => {
   checkNavigation(['router.register(scope, "/upload", uploadHandler);'],
     ['router.register(scope, "/health", healthHandler);', 'router.register(uploadScope, "/upload", uploadHandler);'], [1], [2]);
+  checkNavigation(['router.register(PUBLIC, "/upload", uploadHandler);'],
+    ['router.register(PUBLIC, "/health", healthHandler);', 'router.register(PRIVATE, "/upload", uploadHandler);'], [1], [2]);
   checkNavigation(['log(context, "upload completed", itemId);'],
     ['log(context, "startup");', 'log(requestContext, "upload completed", itemId);'], [1], [2]);
   checkNavigation(["const size = 10;", 'logger.info("batch, size", size);'],
@@ -255,6 +257,8 @@ test("a default property does not separate a call from its replacement", () => {
   checkNavigation(["save(record);"], ["configure({", "  default: true,", "});", "save(record, options);"], [1], [4]);
   checkNavigation(["configure({", "  enabled: true", "}, oldOptions);", "save(record);"],
     ["configure({", "  enabled: false,", "  default: getDefault()", "}, newOptions);", "save(record, options);"], [4], [5]);
+  checkNavigation(["configure({", "  enabled: true", "}, oldOptions);", "save(record);"],
+    ["configure({", "  // fallback", "  default: true,", "  enabled: false", "}, newOptions);", "save(record, options);"], [4], [6]);
 });
 
 test("an edited return follows an inserted switch", () => {
