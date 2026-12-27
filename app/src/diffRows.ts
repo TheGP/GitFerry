@@ -60,8 +60,12 @@ function lineMapper(blocks: EditBlock[]): LineMapper {
 // A brace or blank line between two edits can belong to a different nesting level.
 const structural = /^[\s{}()\[\],;]*$/;
 function structuralGap(lines: string[], from: number, to: number) {
-  for (let i = from; i < to; i++) if (!structural.test(lines[i])) return false;
-  return true;
+  let blank = true;
+  for (let i = from; i < to; i++) {
+    if (!structural.test(lines[i])) return;
+    if (lines[i].trim()) blank = false;
+  }
+  return blank ? "blank" : "punctuation";
 }
 function anchors(lines: string[], start: number, end: number, shared?: Set<string>) {
   const positions: number[] = [];
@@ -77,19 +81,20 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
     let shift = 0;
     type Pending = EditBlock & { merged?: boolean };
     const pending: Pending[] = [];
-    // Only a change of indentation can justify crossing a matching brace.
-    // The same statement in two separate branches is not enough.
-    type Occurrence = { start: number; raw: string };
+    // Same-indent matches must directly border the moved blank lines.
+    type Occurrence = { start: number; raw: string; last: boolean };
     const deleted = new Map<string, Occurrence>(), inserted = new Map<string, Occurrence>();
-    function track(block: EditBlock) {
+    function track(block: EditBlock, acrossBlankFrom?: number) {
       let first = block.start;
       function record(lines: string[], from: number, count: number, own: Map<string, Occurrence>, other: Map<string, Occurrence>) {
         for (let i = from; i < from + count; i++) {
           const raw = lines[i].trimEnd(), text = raw.trimStart();
           if (structural.test(text)) continue;
           const match = other.get(text);
-          if (match && match.raw !== raw) first = Math.min(first, match.start);
-          own.set(text, { start: block.start, raw });
+          if (match && (match.raw !== raw || (match.start === acrossBlankFrom && match.last && i === from))) {
+            first = Math.min(first, match.start);
+          }
+          own.set(text, { start: block.start, raw, last: i === from + count - 1 });
         }
       }
       record(before, block.start - 1, block.removed, deleted, inserted);
@@ -106,11 +111,27 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
       const left = exact ? before.slice(oldStart, oldStart + removed).map(trim) : before;
       const right = exact ? after.slice(newStart, newStart + added).map(trim) : after;
       const base = exact ? offset + oldStart : offset, delta = exact ? initialShift + shift : initialShift;
+      // One preserved statement outweighs every positional replacement in this block.
+      function score(x: number, y: number, endX: number, endY: number) {
+        let total = 0;
+        for (; x < endX && y < endY; x++, y++) {
+          if (!structural.test(left[x]) && !structural.test(right[y])) total += left[x] === right[y] ? removed + added : 1;
+        }
+        return total;
+      }
       // Prefer surviving statements, then match braces and blank lines inside
       // their gaps. If a repeated call disappeared, try the separators alone.
       function split(x: number, y: number, endX: number, endY: number, shared?: Set<string>): boolean {
         const a = anchors(left, x, endX, shared), b = anchors(right, y, endY, shared);
         if (!a.length || a.length !== b.length || !a.every((pos, i) => left[pos] === right[b[i]])) return false;
+        // A brace or blank line may have moved across the code we want to pair.
+        if (!shared) {
+          let paired = 0;
+          for (let i = 0; i <= a.length; i++) {
+            paired += score(i ? a[i - 1] + 1 : x, i ? b[i - 1] + 1 : y, a[i] ?? endX, b[i] ?? endY);
+          }
+          if (paired < score(x, y, endX, endY)) return false;
+        }
         for (let i = 0; i <= a.length; i++) {
           const nextX = a[i] ?? endX, nextY = b[i] ?? endY;
           const splitGap = shared && x < nextX && y < nextY && split(x, y, nextX, nextY);
@@ -128,9 +149,7 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
         for (let i = x; i < x + removed; i++) if (!structural.test(left[i])) old.add(left[i]);
         for (let i = y; i < y + added; i++) if (old.has(right[i])) shared.add(right[i]);
         if (shared.size && split(x, y, x + removed, y + added, shared)) return;
-        // For equal-length edits, keep repeated calls in place if their
-        // counts disagree. Relocated separators alone can displace them.
-        if (!exact && (!shared.size || removed !== added) && split(x, y, x + removed, y + added)) return;
+        if (!exact && split(x, y, x + removed, y + added)) return;
       }
       if (exact) append(left, right, base, delta, false);
       else blocks.push({ start: start + offset, removed, added, shift: initialShift + shift });
@@ -141,9 +160,10 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
       const added = change.kind === "removed" ? 0 : change.endLine - change.startLine + 1;
       let current: Pending = { start, removed, added, shift };
       const previous = pending[pending.length - 1];
-      if (exact && previous && structuralGap(before, previous.start - 1 + previous.removed, start - 1)) {
+      const gap = exact && previous && structuralGap(before, previous.start - 1 + previous.removed, start - 1);
+      if (gap) {
         if (!deleted.size && !inserted.size) track(previous);
-        const first = track(current);
+        const first = track(current, gap === "blank" ? previous.start : undefined);
         if (first < start) {
           while (current.start > first) current = pending.pop()!;
           current.merged = true;

@@ -1,6 +1,6 @@
 [package]
 name = "gitferry"
-version = "0.3.75"
+version = "0.3.76"
 description = "A fast Git client for local and SSH repositories"
 edition = "2021"
 

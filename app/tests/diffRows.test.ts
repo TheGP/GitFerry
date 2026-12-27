@@ -103,6 +103,36 @@ test("nested wrapping follows a statement across an intervening changed call", (
   assert.deepEqual(draftLineMapper(single.join("\n"), { text: source })([5, 9]), [4, 8]);
 });
 
+test("an unchanged call follows a blank line moved across it", () => {
+  const source = "setup();\nrun();\n\nfinish();", text = "setup();\n\nrun();\nfinish();";
+  const patch = "@@ -1,4 +1,4 @@\n setup();\n-run();\n \n+run();\n finish();";
+  for (const map of [draftLineMapper(source, { text }), workingLineMapper({ text: patch, truncated: false })]) {
+    assert.deepEqual(map([1, 2, 4]), [1, 3, 4]);
+  }
+  assert.deepEqual(draftLineMapper(text, { text: source })([3]), [2]);
+});
+
+test("matching returns in separate blank-delimited branches stay independent", () => {
+  const source = "if trial:\n    return True\n\nif suspended:\n    return False\n\nif paid:\n    return allowed()";
+  const text = "if trial:\n    return can_preview()\n\nif restricted:\n    return deny()\n\nif subscribed:\n    return True";
+  const lines = [2, 4, 5, 7, 8];
+  assert.deepEqual(draftLineMapper(source, { text })(lines), lines);
+  assert.deepEqual(draftLineMapper(text, { text: source })(lines), lines);
+});
+
+test("a relocated brace cannot separate two calls from their replacements", () => {
+  const before = ["if (ready) {", "  if (valid) {", "    work();", "  }", "  send(1);", "  save(1);", "  finish();", "}"];
+  const after = ["if (enabled) {", "  if (ready) {", "    if (valid) {", "      work();", "      audit();",
+    "      send(2);", "      save(2);", "    }", "    finish();", "  }", "}"];
+  const patch = ["@@ -1,8 +1,11 @@", ...before.slice(0, 3).map(line => "-" + line),
+    ...after.slice(0, 9).map(line => "+" + line), "   }", "-  send(1);", "-  save(1);", "-  finish();", " }"].join("\n");
+  const source = before.join("\n"), text = after.join("\n");
+  for (const map of [draftLineMapper(source, { text }), workingLineMapper({ text: patch, truncated: false })]) {
+    assert.deepEqual(map([3, 5, 6, 7]), [4, 6, 7, 9]);
+  }
+  assert.deepEqual(draftLineMapper(text, { text: source })([4, 6, 7, 9]), [3, 5, 6, 7]);
+});
+
 test("a return value reused in another condition does not merge independent replacements", () => {
   const before = ["if (trial) {", "  return true;", "}", "if (suspended) {", "  return false;", "}", "if (paid) {", "  return isEligible();", "}"];
   const after = ["if (trial) {", "  return canPreview();", "}", "if (restricted) {", "  return deny();", "}", "if (subscribed) {", "  return true;", "}"];
@@ -173,14 +203,15 @@ test("moved blank lines cannot displace repeated calls after the comparison budg
   const before = ["beginOld();", "// a", ...calls, "", ...calls, "", ...calls, "// b", "endOld();"];
   const source = [...prefix("old"), "start();", ...before].join("\n");
   const lines = [124, 125, 127, 128, 130, 131];
-  for (const middle of [calls, ["open();", "rollback();"]]) {
-    const after = ["beginNew();", "", ...calls, "// c", ...middle, "// d", ...calls, "", "endNew();"].map(line => "  " + line);
+  for (const extra of [[], ["cleanup();"]]) for (const middle of [calls, ["open();", "rollback();"]]) {
+    const after = ["beginNew();", "", ...calls, "// c", ...middle, "// d", ...calls, "", ...extra, "endNew();"].map(line => "  " + line);
     const text = [...prefix("next"), "start();", ...after].join("\n");
-    const patch = ["@@ -1,133 +1,133 @@", ...prefix("-old"), ...prefix("+next"), " start();",
+    const patch = [`@@ -1,133 +1,${133 + extra.length} @@`, ...prefix("-old"), ...prefix("+next"), " start();",
       ...before.map(line => "-" + line), ...after.map(line => "+" + line)].join("\n");
     for (const map of [draftLineMapper(source, { text }), workingLineMapper({ text: patch, truncated: false })]) {
       assert.deepEqual(map(lines), lines);
     }
+    assert.deepEqual(draftLineMapper(text, { text: source })(lines), lines);
   }
 });
 
