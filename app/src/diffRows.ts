@@ -61,12 +61,20 @@ function lineMapper(blocks: EditBlock[]): LineMapper {
 // A brace or blank line between two edits can belong to a different nesting level.
 const structural = /^[\s{}()\[\],;]*$/;
 const statement = /^(?:(?:await|const|let|var)\s+)?([\p{L}_$][\p{L}\p{N}_$.]*)(\(|\s*=(?![=>]))/u;
+const firstArgument = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[\p{L}\p{N}_$.]+)\s*[,)]/u;
 function statementScore(left: string, right: string) {
   if (left === right) return structural.test(left) ? 0 : 3;
+  if (/^return\b/.test(left) && /^return\b/.test(right)) return 1;
   const a = statement.exec(left);
   if (!a) return 0;
   const b = statement.exec(right);
-  return b && a[1] === b[1] && a[2].trim() === b[2].trim() ? 1 : 0;
+  if (!b || a[1] !== b[1] || a[2].trim() !== b[2].trim()) return 0;
+  // Simple keys remain available even when the document's word comparison budget runs out.
+  if (a[2] === "(") {
+    const key = firstArgument.exec(left.slice(a[0].length))?.[1];
+    if (key && key === firstArgument.exec(right.slice(b[0].length))?.[1]) return 2;
+  }
+  return 1;
 }
 function structuralGap(lines: string[], from: number, to: number) {
   let blank = true;
@@ -135,7 +143,7 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
           const shifted = statementScore(shiftedLeft, shiftedRight);
           gain += (shifted || -1) - original;
           // Only break ties when emitting the chosen gaps. Bound word comparisons across the file.
-          if (emit && original === 1 && shifted === 1) {
+          if (emit && original === shifted && (original === 1 || original === 2)) {
             const cost = a.length * b.length + shiftedLeft.length * shiftedRight.length;
             if (cost <= similarityBudget) {
               similarityBudget -= cost;

@@ -186,6 +186,28 @@ test("ambiguous calls use the whole statement including quoted commas and later 
     ["const id = 2;", 'log(id, "queued");', 'log(id, "started", time);', 'log(id, "finished", elapsed);'], [1, 2, 3], [1, 3, 4]);
 });
 
+test("matching setting keys take priority over matching values", () => {
+  const source = ['settings.set("width", defaultValue);'];
+  const edited = 'settings.set("width", measuredWidth);', extra = 'settings.set("height", defaultValue);';
+  checkNavigation(source, [extra, edited], [1], [2]);
+  checkNavigation(source, [edited, extra], [1], [1]);
+});
+
+test("registration keys stay aligned beyond the word comparison budget", () => {
+  const before: string[] = [], after: string[] = [], from: number[] = [], to: number[] = [];
+  for (let i = 0; i < 1000; i++) {
+    from.push(before.length + 2);
+    to.push(after.length + 3);
+    before.push(`// group ${i}`, `settings.register("source.${i}", options);`);
+    after.push(`// group ${i}`, `settings.register("extra.${i}", flags);`, `settings.register("source.${i}", options, meta);`);
+  }
+  checkNavigation(before, after, from, to);
+});
+
+test("a changed return follows an edited call after an insertion", () => {
+  checkNavigation(["send(1);", "return 1;"], ["audit();", "send(2);", "return 2;"], [1, 2], [2, 3]);
+});
+
 test("edited assignments follow their targets across a relocated brace", () => {
   const before = ["if (ready) {", "  if (valid) {", "    work();", "  }", "  state.value = 1;", "  state.saved = false;", "  finish();", "}"];
   const after = ["if (enabled) {", "  if (ready) {", "    if (valid) {", "      work();", "      audit();",
