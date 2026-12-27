@@ -59,10 +59,19 @@ function lineMapper(blocks: EditBlock[]): LineMapper {
 
 // A brace or blank line between two edits can belong to a different nesting level.
 const structural = /^[\s{}()\[\],;]*$/;
-function sameStatement(left: string, right: string) {
-  if (left === right) return !structural.test(left);
-  const call = /^(?:await\s+)?[\p{L}_$][\p{L}\p{N}_$.]*\(/u.exec(left);
-  return !!call && right.startsWith(call[0]);
+const statement = /^(?:(?:await|const|let|var)\s+)?([\p{L}_$][\p{L}\p{N}_$.]*)(\(|\s*=(?![=>]))/u;
+function statementScore(left: string, right: string) {
+  if (left === right) return structural.test(left) ? 0 : 3;
+  const a = statement.exec(left);
+  if (!a) return 0;
+  const b = statement.exec(right);
+  if (!b || a[1] !== b[1] || a[2].trim() !== b[2].trim()) return 0;
+  // A shared first argument distinguishes neighboring calls to the same function.
+  if (a[2] === "(") {
+    const first = left.slice(a[0].length).split(/[,)]/, 1)[0].trim();
+    if (first && first === right.slice(b[0].length).split(/[,)]/, 1)[0].trim()) return 2;
+  }
+  return 1;
 }
 function structuralGap(lines: string[], from: number, to: number) {
   let blank = true;
@@ -116,22 +125,22 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
       const left = exact ? before.slice(oldStart, oldStart + removed).map(trim) : before;
       const right = exact ? after.slice(newStart, newStart + added).map(trim) : after;
       const base = exact ? offset + oldStart : offset, delta = exact ? initialShift + shift : initialShift;
-      // Compare and emit the same alignment. Keep matching calls at both ends
-      // when an insertion or deletion changes the length of the gap.
+      // Shift a suffix only if it improves on the original positions. On a tie
+      // keep the shorter suffix so an extra call cannot displace its neighbor.
       function alignGap(x: number, y: number, endX: number, endY: number, emit = false) {
-        let prefix = 0, matches = 0;
-        if (endX - x !== endY - y) {
-          const limit = Math.min(endX - x, endY - y);
-          while (prefix < limit && sameStatement(left[x + prefix], right[y + prefix])) prefix++;
-          while (prefix + matches < limit && sameStatement(left[endX - 1], right[endY - 1])) { endX--; endY--; matches++; }
+        const removed = endX - x, added = endY - y, limit = Math.min(removed, added);
+        let score = 0, gain = 0, bestGain = 0, suffix = 0;
+        for (let i = 1; i <= limit && (!emit || removed !== added); i++) {
+          const original = statementScore(left[x + limit - i], right[y + limit - i]);
+          score += original;
+          if (removed === added) continue;
+          gain += statementScore(left[endX - i], right[endY - i]) - original;
+          if (gain > bestGain) { bestGain = gain; suffix = i; }
         }
-        if (emit) {
-          // Keep the prefix in the replacement so shorter edits still clamp to its last line.
-          if (x < endX || y < endY) blocks.push({ start: base + x + 1, removed: endX - x, added: endY - y, shift: delta + y - x });
-        } else {
-          for (let i = prefix; x + i < endX && y + i < endY; i++) if (sameStatement(left[x + i], right[y + i])) matches++;
+        if (emit && (removed || added)) {
+          blocks.push({ start: base + x + 1, removed: removed - suffix, added: added - suffix, shift: delta + y - x });
         }
-        return prefix + matches;
+        return score + bestGain;
       }
       // Prefer surviving statements, then match braces and blank lines inside
       // their gaps. If a repeated call disappeared, try the separators alone.

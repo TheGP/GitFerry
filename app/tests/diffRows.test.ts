@@ -151,6 +151,32 @@ test("a repeated call after an insertion stays in its own group", () => {
   checkNavigation(before, after, from, to);
 });
 
+test("an extra call to the same logger cannot steal an edited or unchanged message", () => {
+  const source = ["const size = 10;", 'logger.info("size", size);'];
+  const edited = 'logger.info("size", size, unit);';
+  checkNavigation(source, ["const size = 20;", edited, 'logger.info("finished");'], [1, 2], [1, 2]);
+  checkNavigation(source, ["const size = 20;", 'logger.info("started");', edited], [1, 2], [1, 3]);
+
+  const before: string[] = [], after: string[] = [], from: number[] = [], to: number[] = [];
+  for (let i = 0; i < 60; i++) {
+    if (i !== 30) {
+      from.push(before.length + 2);
+      to.push(after.length + (i % 2 ? 3 : 2));
+    }
+    before.push(`load(${i});`, 'log("loaded");', "");
+    const message = i === 30 ? '  log("skipped");' : '  log("loaded");', extra = '  log("elapsed", timer);';
+    after.push(`  read(${i});`, ...(i % 2 ? [extra, message] : [message, extra]), "");
+  }
+  checkNavigation(before, after, from, to);
+});
+
+test("edited assignments follow their targets across a relocated brace", () => {
+  const before = ["if (ready) {", "  if (valid) {", "    work();", "  }", "  state.value = 1;", "  state.saved = false;", "  finish();", "}"];
+  const after = ["if (enabled) {", "  if (ready) {", "    if (valid) {", "      work();", "      audit();",
+    "      state.value = 2;", "      state.saved = true;", "    }", "    finish();", "  }", "}"];
+  checkNavigation(before, after, [3, 5, 6, 7], [4, 6, 7, 9]);
+});
+
 test("matching returns in separate blank-delimited branches stay independent", () => {
   const source = "if trial:\n    return True\n\nif suspended:\n    return False\n\nif paid:\n    return allowed()";
   const text = "if trial:\n    return can_preview()\n\nif restricted:\n    return deny()\n\nif subscribed:\n    return True";
