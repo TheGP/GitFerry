@@ -181,6 +181,8 @@ test("an isolated matching method name cannot shift unrelated replacements", () 
 });
 
 test("ambiguous calls use the whole statement including quoted commas and later arguments", () => {
+  checkNavigation(['router.register(scope, "/upload", uploadHandler);'],
+    ['router.register(scope, "/health", healthHandler);', 'router.register(uploadScope, "/upload", uploadHandler);'], [1], [2]);
   checkNavigation(['log(context, "upload completed", itemId);'],
     ['log(context, "startup");', 'log(requestContext, "upload completed", itemId);'], [1], [2]);
   checkNavigation(["const size = 10;", 'logger.info("batch, size", size);'],
@@ -229,6 +231,22 @@ test("an edited return stays in its switch case when a similar case is added", (
   const before = [...start, "    return formatUser(user);", ...end];
   const after = [...start, "    return formatUserV2(user, options);", '  case "guest":', "    return formatUser(guest);", ...end];
   checkNavigation(before, after, [3, 4, 5], [3, 6, 7]);
+});
+
+test("an inline default statement starts its own branch", () => {
+  const before = ["switch (kind) {", '  case "user":', "    return formatUser(user);", "}"];
+  for (const label of ["default: logUnexpected(kind);", "default: /* unknown type */"]) {
+    checkNavigation(before, [...before.slice(0, 2), "    return formatUserV2(user, options);", label,
+      "    return formatUser(guest);", "}"], [3, 4], [3, 6]);
+  }
+});
+
+test("commented braces do not hide the next case", () => {
+  const before = ["switch (kind) {", '  case "user":', "    return formatUser(user);", "}"];
+  for (const comments of [["// if (debug) {", "// }"], ["/*", "if (debug) {", "*/"]]) {
+    checkNavigation(before, [...before.slice(0, 2), ...comments, "    return formatUserV2(user, options);",
+      '  case "guest":', "    return formatUser(guest);", "}"], [3], [3 + comments.length]);
+  }
 });
 
 test("a default property does not separate a call from its replacement", () => {

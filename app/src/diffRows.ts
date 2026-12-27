@@ -63,10 +63,10 @@ const structural = /^[\s{}()\[\],;]*$/;
 const statement = /^(?:(?:await|const|let|var)\s+)?([\p{L}_$][\p{L}\p{N}_$.]*)(\(|\s*=(?![=>]))/u;
 const quotedKey = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*[,)]/;
 function callKey(name: string, args: string) {
-  // Ordinary calls often share a context argument. Only prioritize bare keys for set/register.
+  // Bare variables can be shared scopes. Prefer only numeric literals and enum members here.
   const quoted = quotedKey.exec(args)?.[1];
   if (quoted || !/(?:^|\.)(?:set|register)$/.test(name)) return quoted;
-  return /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u.exec(args)?.[1];
+  return /^\s*(-?\d+(?:\.\d+)?|\p{Lu}[\p{L}\p{N}_$]*\.[\p{L}_$][\p{L}\p{N}_$]*)\s*,/u.exec(args)?.[1];
 }
 function statementScore(left: string, right: string) {
   if (left === right) return structural.test(left) ? 0 : 3;
@@ -83,12 +83,26 @@ function statementScore(left: string, right: string) {
 }
 function nextCase(lines: string[], from: number, end: number) {
   // Labels inside a newly inserted block do not end the surrounding branch.
-  let depth = 0;
+  let depth = 0, inComment = false;
   for (let i = from; i < end; i++) {
-    const line = lines[i];
+    let line = lines[i];
+    if (inComment) {
+      const close = line.indexOf("*/");
+      if (close < 0) continue;
+      line = line.slice(close + 2).trimStart();
+      inComment = false;
+    }
+    if (line.includes("//") || line.includes("/*")) {
+      // Keep URLs intact and consume unfinished strings through the end of the line.
+      line = line.replace(/"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|`(?:[^`\\]|\\.)*`?|\/\/.*|\/\*.*?(?:\*\/|$)/g, token => {
+        if (!token.startsWith("/")) return token;
+        inComment = token.startsWith("/*") && !token.endsWith("*/");
+        return " ";
+      }).trim();
+    }
     if (depth && line.startsWith("}")) depth--;
-    if (!depth && /^(?:case\b.+:|default\s*:\s*(?:$|\{|\/\/|return\b|throw\b|break\b))/.test(line)) return i;
-    if (/\{\s*(?:\/\/.*)?$/.test(line)) depth++;
+    if (!depth && /^(?:case\b.+:|default\s*:(?:.*[;)]$|\s*(?:$|\{|return\b|throw\b|break\b)))/.test(line)) return i;
+    if (line.endsWith("{")) depth++;
   }
   return end;
 }
