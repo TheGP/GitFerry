@@ -21,7 +21,7 @@ type WordComparison = { ranges: [WordRange[], WordRange[]]; similarity: number; 
 
 const MIN_SIMILARITY = 0.4;
 const MIN_SHIFTED_SIMILARITY = 0.85;
-const LINE_ALIGNMENT_BUDGET = 2_000_000;
+export const LINE_ALIGNMENT_BUDGET = 2_000_000;
 const MAX_LINE_PAIRS = 512;
 
 const grammarByExtension: Record<string, string> = {
@@ -95,6 +95,13 @@ export function changedWordRanges(before: string, after: string): [WordRange[], 
   return compareWords(before, after)?.ranges ?? [[], []];
 }
 
+export function lineSimilarity(before: string, after: string, shifted = false) {
+  const comparison = compareWords(before, after);
+  // A shifted line needs stronger evidence so a fragment of a split line won't steal a match.
+  if (!comparison || shifted && !comparison.preservesLine && comparison.similarity < MIN_SHIFTED_SIMILARITY) return 0;
+  return comparison.similarity + Number(comparison.preservesLine);
+}
+
 function alignChangedLines(before: string[], after: string[]): [number, number][] {
   const scores = Array.from({ length: before.length + 1 }, () => new Float64Array(after.length + 1));
   const matched = Array.from({ length: before.length }, () => new Uint8Array(after.length));
@@ -102,10 +109,9 @@ function alignChangedLines(before: string[], after: string[]): [number, number][
     for (let newIndex = after.length - 1; newIndex >= 0; newIndex--) {
       const skip = Math.max(scores[oldIndex + 1][newIndex], scores[oldIndex][newIndex + 1]);
       scores[oldIndex][newIndex] = skip;
-      const comparison = compareWords(before[oldIndex], after[newIndex]);
-      // A shifted line needs stronger evidence so a fragment of a split line won't steal a match.
-      if (!comparison || oldIndex !== newIndex && !comparison.preservesLine && comparison.similarity < MIN_SHIFTED_SIMILARITY) continue;
-      const score = scores[oldIndex + 1][newIndex + 1] + comparison.similarity + Number(comparison.preservesLine);
+      const similarity = lineSimilarity(before[oldIndex], after[newIndex], oldIndex !== newIndex);
+      if (!similarity) continue;
+      const score = scores[oldIndex + 1][newIndex + 1] + similarity;
       if (score < skip) continue;
       scores[oldIndex][newIndex] = score;
       matched[oldIndex][newIndex] = 1;

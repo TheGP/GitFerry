@@ -1,4 +1,5 @@
 import { editorLineChanges } from "./editorChanges.ts";
+import { LINE_ALIGNMENT_BUDGET, lineSimilarity } from "./diffHighlight.ts";
 
 export function parseDiffLines(value: { text: string } | null, target?: string) {
   let hunk = -1;
@@ -65,13 +66,7 @@ function statementScore(left: string, right: string) {
   const a = statement.exec(left);
   if (!a) return 0;
   const b = statement.exec(right);
-  if (!b || a[1] !== b[1] || a[2].trim() !== b[2].trim()) return 0;
-  // A shared first argument distinguishes neighboring calls to the same function.
-  if (a[2] === "(") {
-    const first = left.slice(a[0].length).split(/[,)]/, 1)[0].trim();
-    if (first && first === right.slice(b[0].length).split(/[,)]/, 1)[0].trim()) return 2;
-  }
-  return 1;
+  return b && a[1] === b[1] && a[2].trim() === b[2].trim() ? 1 : 0;
 }
 function structuralGap(lines: string[], from: number, to: number) {
   let blank = true;
@@ -90,6 +85,7 @@ function anchors(lines: string[], start: number, end: number, shared?: Set<strin
   return positions;
 }
 function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
+  let similarityBudget = LINE_ALIGNMENT_BUDGET;
   const trim = (line: string) => line.trim();
   return function append(before: string[], after: string[], offset = 0, initialShift = 0, exact = true) {
     let shift = 0;
@@ -125,17 +121,32 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
       const left = exact ? before.slice(oldStart, oldStart + removed).map(trim) : before;
       const right = exact ? after.slice(newStart, newStart + added).map(trim) : after;
       const base = exact ? offset + oldStart : offset, delta = exact ? initialShift + shift : initialShift;
-      // Shift a suffix only if it improves on the original positions. On a tie
-      // keep the shorter suffix so an extra call cannot displace its neighbor.
+      // Charge unmatched lines against a shift so one weak match cannot move a whole block.
       function alignGap(x: number, y: number, endX: number, endY: number, emit = false) {
         const removed = endX - x, added = endY - y, limit = Math.min(removed, added);
         let score = 0, gain = 0, bestGain = 0, suffix = 0;
+        let similarityGain = 0, bestSimilarityGain = 0;
         for (let i = 1; i <= limit && (!emit || removed !== added); i++) {
-          const original = statementScore(left[x + limit - i], right[y + limit - i]);
+          const a = left[x + limit - i], b = right[y + limit - i];
+          const original = statementScore(a, b);
           score += original;
           if (removed === added) continue;
-          gain += statementScore(left[endX - i], right[endY - i]) - original;
-          if (gain > bestGain) { bestGain = gain; suffix = i; }
+          const shiftedLeft = left[endX - i], shiftedRight = right[endY - i];
+          const shifted = statementScore(shiftedLeft, shiftedRight);
+          gain += (shifted || -1) - original;
+          // Only break ties when emitting the chosen gaps. Bound word comparisons across the file.
+          if (emit && original === 1 && shifted === 1) {
+            const cost = a.length * b.length + shiftedLeft.length * shiftedRight.length;
+            if (cost <= similarityBudget) {
+              similarityBudget -= cost;
+              similarityGain += lineSimilarity(shiftedLeft, shiftedRight) - lineSimilarity(a, b);
+            }
+          }
+          if (gain > bestGain || gain === bestGain && similarityGain > bestSimilarityGain) {
+            bestGain = gain;
+            bestSimilarityGain = similarityGain;
+            suffix = i;
+          }
         }
         if (emit && (removed || added)) {
           blocks.push({ start: base + x + 1, removed: removed - suffix, added: added - suffix, shift: delta + y - x });

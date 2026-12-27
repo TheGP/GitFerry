@@ -170,6 +170,22 @@ test("an extra call to the same logger cannot steal an edited or unchanged messa
   checkNavigation(before, after, from, to);
 });
 
+test("an isolated matching method name cannot shift unrelated replacements", () => {
+  const lines = Array.from({ length: 500 }, (_, i) => i + 3);
+  const before = ['logger.info("start");', 'logger.warn("finish");',
+    ...lines.map((_, i) => `output[${i}] = oldValues[${i}];`)];
+  const after = ['logger.debug("start");', 'logger.info("finish");',
+    ...lines.map((_, i) => `output[${i}] = newValues[${i}];`), "output[500] = newValues[500];"];
+  checkNavigation(before, after, lines, lines);
+});
+
+test("ambiguous calls use the whole statement including quoted commas and later arguments", () => {
+  checkNavigation(["const size = 10;", 'logger.info("batch, size", size);'],
+    ["const size = 20;", 'logger.info("batch, started");', 'logger.info("batch, size", size, unit);'], [1, 2], [1, 3]);
+  checkNavigation(["const id = 1;", 'log(id, "started");', 'log(id, "finished");'],
+    ["const id = 2;", 'log(id, "queued");', 'log(id, "started", time);', 'log(id, "finished", elapsed);'], [1, 2, 3], [1, 3, 4]);
+});
+
 test("edited assignments follow their targets across a relocated brace", () => {
   const before = ["if (ready) {", "  if (valid) {", "    work();", "  }", "  state.value = 1;", "  state.saved = false;", "  finish();", "}"];
   const after = ["if (enabled) {", "  if (ready) {", "    if (valid) {", "      work();", "      audit();",
