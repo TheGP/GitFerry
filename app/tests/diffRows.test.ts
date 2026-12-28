@@ -211,9 +211,16 @@ test("registration identity survives neighboring insertions in either order with
   for (const [original, edited, extra] of [
     ["events.open, open", "events.open, openWithTracing", "events.close, open"],
     ["events.open, open", "events.open, open, options", "events.close, open"],
+    ["Events.Open, fallback, options", "Events.Open, onOpen, options", "Events.Close, fallback, options"],
+    ["Events.Open, handlers.log, opts", "Events.Open, handlers.open, opts", "Events.Close, handlers.log, opts"],
+    ["openEvent, log, { once: true }", "openEvent, open, { once: true }", "closeEvent, log, { once: true }"],
+    ['"ready", onReady', "'ready', onReadyV2", 'ready, onReady'],
     ['"pageSize", "10", validateNumber', '"pageSize", "20", validateNumber', '"retryLimit", "10", validateNumber'],
     ["scope, Events.Open, onOpen", "newScope, Events.Open, onOpen", "scope, Events.Close, onClose"],
     ['scope, "upload", send', 'newScope, "upload", sendV2', 'scope, "health", health'],
+    ['"public", "upload", save', '"private", "upload", save', '"public", "health", health'],
+    ['scope, "upload", save', 'newScope, "upload", save', 'scope, getHealthEvent(), ping'],
+    ['scope, "open", onOpen', 'scope, "open", onOpenV2', 'scope, open, onOpen'],
     ['primary, "upload", save', 'primary, "upload", saveNew', 'secondary, "upload", backup'],
     ['"GET", "/customers", listCustomers', '"GET", "/accounts", listCustomers', '"HEAD", "/customers", listCustomers'],
     ['GET, "/users", match(/^api\\//), listUsers', 'GET, "/members", match(/^api\\//), listUsers',
@@ -307,6 +314,8 @@ test("long whitespace and quoted comment markers keep route matching fast and pr
 });
 
 test("matching setting keys take priority over matching values", () => {
+  checkNavigation(['settings.register("mode", "dark", validate);'],
+    ['settings.register("theme", "dark", validate);', 'settings.register("mode", "light", check);'], [1], [2]);
   const source = ['settings.set("width", defaultValue);'];
   const edited = 'settings.set("width", measuredWidth);', extra = 'settings.set("height", defaultValue);';
   checkNavigation(source, [extra, edited], [1], [2]);

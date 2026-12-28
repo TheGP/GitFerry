@@ -86,22 +86,35 @@ function registrationTail(text: string) {
   }
   return text;
 }
-function callKey(name: string, args: string) {
+type Registration = { first: string; path?: string; handler?: string };
+// Normalize quote style without equating a literal with a variable of the same name.
+function registrationName(token: string) {
+  return token.startsWith("'") ? `"${token.slice(1, -1)}"` : token;
+}
+function callKey(name: string, args: string): string | Registration | undefined {
   const quoted = quotedKey.exec(args);
   if (!/(?:^|\.)(?:set|register)$/.test(name)) return quoted?.[1];
-  const first = quoted ?? bareKey.exec(args);
-  if (!first) return;
-  const key = first[1];
-  const rest = name.endsWith("register") && first[0].endsWith(",") ? args.slice(first[0].length).trimStart() : "";
+  const match = quoted ?? bareKey.exec(args);
+  if (!match) return;
+  const key = match[1];
+  const rest = name.endsWith("register") && match[0].endsWith(",") ? args.slice(match[0].length).trimStart() : "";
   if (rest) {
-    const method = quoted ? key.slice(1, -1) : key;
+    const first = registrationName(key);
     const second = quotedKey.exec(rest) ?? bareKey.exec(rest);
-    if (!second?.[0].endsWith(",")) return { first: method, path: undefined, handler: registrationTail(rest), quoted: !!quoted };
-    // Keep the scope and name together, plus all handlers after any shared middleware.
-    const path = /^['"]/.test(second[1]) ? second[1].slice(1, -1) : second[1];
+    if (!second?.[0].endsWith(",")) return { first, handler: registrationTail(rest) };
+    const path = registrationName(second[1]);
     const tail = registrationTail(rest.slice(second[0].length).trimStart());
+    // In register(event, handler, options) the handler is not a scoped name.
+    const hasOptions = /^(?:\{|(?:options|opts)\s*\))/.test(tail);
+    const isQualifiedEvent = !quoted && key.includes(".") && !path.includes(".");
+    if ((hasOptions || isQualifiedEvent) && /(?:^|\.)[\p{Ll}_$][\p{L}\p{N}_$]*$/u.test(path)) {
+      return { first, handler: registrationTail(rest) };
+    }
+    // Keep the scope and name together, plus all handlers after any shared middleware.
     const handler = inlineCallback.test(tail) ? undefined : tail.replace(/\)(?:\s*;)?$/, "").trimEnd();
-    return { first: path.startsWith("/") && httpMethod.test(method) ? method.toUpperCase() : method, path, handler, quoted: !!quoted };
+    if (!path.startsWith('"/')) return { first, path, handler };
+    const method = quoted ? key.slice(1, -1) : key;
+    return { first: httpMethod.test(method) ? method.toUpperCase() : first, path: path.slice(1, -1), handler };
   }
   if (quoted) return key;
   if (/^-?\d/.test(key) || /(?:^|\.)\p{Lu}[\p{Lu}\p{N}_$]*$/u.test(key)) return key;
@@ -120,6 +133,33 @@ function comparisonText(line: string) {
   const key = callKey(call[1], line.slice(call[0].length));
   return typeof key === "object" && key.path?.startsWith("/") ? line.replace(inlineCallback, "") : line;
 }
+function routeScore(key: Registration, other: Registration, useFallback: boolean) {
+  if (!key.path?.startsWith("/") || !other.path?.startsWith("/")) return;
+  const sameHandler = key.handler && key.handler === other.handler;
+  if (key.first !== other.first) {
+    const sameRoute = key.path === other.path && sameHandler;
+    if (httpMethod.test(key.first) && httpMethod.test(other.first)) return sameRoute ? 1.25 : 0.75;
+    return sameRoute ? 1.5 : 1;
+  }
+  const path = key.path.replace(/^\/v\d+(?=\/)/, ""), next = other.path.replace(/^\/v\d+(?=\/)/, "");
+  if (path === next && key.handler && other.handler && lastHandler(key.handler) === lastHandler(other.handler)) return 1.75;
+  if (sameHandler && httpMethod.test(key.first)) return 1.5;
+  if (path === next) return !key.handler && !other.handler ? 1.5 : 1.25;
+  if (useFallback && !key.handler && !other.handler && (path.endsWith(next) || next.endsWith(path))) return 1.25;
+  return sameHandler ? 1.25 : 1;
+}
+function settingScore(name: string, key: Registration, other: Registration) {
+  // A shared validator supports a setting key. A shared quoted scope alone does not.
+  if (key.first !== other.first || !key.first.startsWith('"')) return;
+  if (key.handler && key.handler === other.handler || /(?:^|\.)settings\.register$/i.test(name)) return 1.75;
+}
+function eventScore(key: Registration, other: Registration, useFallback: boolean) {
+  const sameHandler = key.handler && key.handler === other.handler;
+  if (key.first === other.first && (!key.path || !other.path || sameHandler)) return 1.25;
+  if (key.path && key.path === other.path) return sameHandler ? 1.5 : 1.25;
+  if (useFallback && !key.path && !other.path && sameHandler) return 1.25;
+  return 1;
+}
 function statementScore(left: string, right: string, useFallback: boolean) {
   if (left === right) return structural.test(left) ? 0 : 3;
   if (/^return\b/.test(left) && /^return\b/.test(right)) return 1;
@@ -133,26 +173,8 @@ function statementScore(left: string, right: string, useFallback: boolean) {
     const other = callKey(b[1], right.slice(b[0].length));
     if (key === other) return 2;
     if (typeof key === "object" && typeof other === "object") {
-      const sameKey = key.first === other.first, samePath = key.path === other.path;
-      if (sameKey && samePath) return 2;
-      const sameHandler = key.handler && key.handler === other.handler;
-      if (key.path?.startsWith("/") && other.path?.startsWith("/")) {
-        if (sameKey) {
-          const path = key.path.replace(/^\/v\d+(?=\/)/, ""), next = other.path.replace(/^\/v\d+(?=\/)/, "");
-          if (path === next && key.handler && other.handler && lastHandler(key.handler) === lastHandler(other.handler)) return 1.75;
-          if (sameHandler && httpMethod.test(key.first)) return 1.5;
-          if (path === next) return !key.handler && !other.handler ? 1.5 : 1.25;
-          if (useFallback && !key.handler && !other.handler && (path.endsWith(next) || next.endsWith(path))) return 1.25;
-        } else if (httpMethod.test(key.first) && httpMethod.test(other.first)) {
-          return samePath && sameHandler ? 1.25 : 0.75;
-        }
-      } else {
-        // A quoted first key can name a setting whose default value changed.
-        if (sameKey && (key.quoted && other.quoted || !key.path || !other.path)) return 1.75;
-        if (samePath && key.path) return sameHandler ? 1.5 : 1.25;
-      }
-      if (samePath && sameHandler && (key.path || useFallback)) return 1.5;
-      if (sameKey && sameHandler) return 1.25;
+      if (key.first === other.first && key.path === other.path) return 2;
+      return routeScore(key, other, useFallback) ?? settingScore(a[1], key, other) ?? eventScore(key, other, useFallback);
     }
   }
   return 1;
