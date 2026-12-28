@@ -220,11 +220,20 @@ test("route navigation ignores shared callback parameters and trailing comments 
     checkNavigation([...before, 'router.register(GET, "/users", auth, listUsers);'],
       [...after, 'router.register(GET, "/stats", auth, getStats);', 'router.register(GET, "/v2/users", auth, listUsers);'],
       [before.length + 1], [after.length + 2]);
-    for (const ending of [" );", "); /* new API */"]) {
+    for (const ending of [" );", "); /* new API */", "); /* handles /users/* paths */"]) {
       checkNavigation([...before, 'router.register(GET, "/users", listUsers);'],
         [...after, 'router.register(GET, "/stats", getStats);', `router.register(GET, "/v2/users", listUsers${ending}`],
         [before.length + 1], [after.length + 2]);
     }
+    checkNavigation([...before, 'router.register("PUT", "/users", updateUser);'],
+      [...after, 'router.register("PUT", "/stats", updateStats);', 'router.register("PATCH", "/users", updateUser);'],
+      [before.length + 1], [after.length + 2]);
+    checkNavigation([...before, 'router.register("GET", "/users", listUsers);'],
+      [...after, 'router.register("HEAD", "/users", listUsers);', 'router.register("GET", "/v2/users", listUsers);'],
+      [before.length + 1], [after.length + 2]);
+    checkNavigation([...before, 'handlers.register(scope, "upload", uploadHandler);'],
+      [...after, 'handlers.register(scope, "health", healthHandler);', 'handlers.register(uploadScope, "upload", uploadHandler);'],
+      [before.length + 1], [after.length + 2]);
 
     const orderBody = ["  ship(order);", "});"];
     checkNavigation([...before, "bus.register(orderCreated, (order) => {", ...orderBody],
@@ -238,6 +247,9 @@ test("route navigation ignores shared callback parameters and trailing comments 
         "bus.register(Events.Open, function (ctx) {", "  open(ctx);", "});"], [before.length + 1], [after.length + 4]);
 
     const body = ["  return listUsers();", "});"];
+    checkNavigation([...before, 'router.register("GET", "/users", async (req, res) => {', ...body],
+      [...after, 'router.register("GET", "/stats", async (req, res) => {', "  return listStats();", "});",
+        'router.register("get", "/users", async (req, res) => {', ...body], [before.length + 1], [after.length + 4]);
     checkNavigation([...before, 'router.register("GET", "/users", async (req, res) => {', ...body],
       [...after, 'router.register("POST", "/users", async (req, res) => {', "  return createUser();", "});",
         'router.register("GET", "/members", async (req, res) => {', ...body], [before.length + 1], [after.length + 4]);
@@ -262,7 +274,7 @@ test("long whitespace and quoted comment markers keep route matching fast and pr
   for (const args of [`wrap(handler)${" ".repeat(16_000)}, `, `wrap("${")/*".repeat(4_000)}"), `]) {
     const start = performance.now();
     checkNavigation([`router.register(GET, "/users", ${args}users);`],
-      [`router.register(GET, "/stats", ${args}stats);`, `router.register(GET, "/v2/users", ${args}users);`], [1], [2]);
+      [`router.register(GET, "/stats", ${args}stats);`, `router.register(GET, "/v2/users", ${args}users); /* /users/* */`], [1], [2]);
     // Allow ample CI headroom while catching multi-second regex backtracking.
     assert.ok(performance.now() - start < 1_000, "route matching took over a second");
   }

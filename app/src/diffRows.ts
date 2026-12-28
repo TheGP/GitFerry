@@ -64,30 +64,49 @@ const statement = /^(?:(?:await|const|let|var)\s+)?([\p{L}_$][\p{L}\p{N}_$.]*)(\
 const quotedKey = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*[,)]/;
 const inlineCallback = /(?:^|,)\s*(?:async\s*)?(?:\([^()]*\)|[\p{L}_$][\p{L}\p{N}_$]*)\s*=>\s*\{$/u;
 const httpMethod = /^(?:GET|HEAD|POST|PUT|DELETE|CONNECT|OPTIONS|TRACE|PATCH)$/i;
-const callEnd = /\)(?:\s*;)?\s*(?:\/\/.*)?$/;
+function registrationTail(text: string) {
+  // Skip quoted markers and consume each comment once, including globs inside it.
+  if (!text.includes("//") && !text.endsWith("*/")) return text;
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (quote) {
+      if (char === "\\") i++;
+      else if (char === quote) quote = "";
+    } else if (char === '"' || char === "'" || char === "`") quote = char;
+    else if (text.startsWith("//", i)) return text.slice(0, i).trimEnd();
+    else if (text.startsWith("/*", i)) {
+      const end = text.indexOf("*/", i + 2);
+      if (end < 0) break;
+      if (end === text.length - 2) return text.slice(0, i).trimEnd();
+      i = end + 1;
+    }
+  }
+  return text;
+}
 function callKey(name: string, args: string) {
   const quoted = quotedKey.exec(args);
   if (!/(?:^|\.)(?:set|register)$/.test(name)) return quoted?.[1];
   const first = quoted ?? /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u.exec(args);
   if (!first) return;
-  if (name.endsWith("register") && first[0].endsWith(",")) {
-    const rest = args.slice(first[0].length);
-    const route = quotedKey.exec(rest);
-    if (route?.[1][1] === "/" && route[0].endsWith(",")) {
-      // Keep the full argument list: the first argument may just be shared middleware.
-      let tail = rest.slice(route[0].length).trimStart();
-      // Look for one trailing comment without rescanning quoted comment markers.
-      const comment = tail.endsWith("*/") ? tail.lastIndexOf("/*") : -1;
-      if (comment >= 0) tail = tail.slice(0, comment).trimEnd();
-      const handler = inlineCallback.test(tail) ? undefined : tail.replace(callEnd, "").trimEnd();
-      return { first: quoted ? first[1].slice(1, -1) : first[1], path: route[1].slice(1, -1), handler };
-    }
-    if (!quoted) return { first: first[1], path: undefined, handler: inlineCallback.test(rest) ? rest.trimStart() : undefined };
-  }
   const key = first[1];
+  const rest = name.endsWith("register") && first[0].endsWith(",") ? args.slice(first[0].length).trimStart() : "";
+  const second = rest ? quotedKey.exec(rest) : null;
+  if (second?.[1][1] === "/" && second[0].endsWith(",")) {
+    // Keep the full argument list: the first argument may just be shared middleware.
+    const tail = registrationTail(rest.slice(second[0].length).trimStart());
+    const handler = inlineCallback.test(tail) ? undefined : tail.replace(/\)(?:\s*;)?$/, "").trimEnd();
+    const method = quoted ? key.slice(1, -1) : key;
+    return { first: httpMethod.test(method) ? method.toUpperCase() : method, path: second[1].slice(1, -1), handler };
+  }
   if (quoted) return key;
   if (/^-?\d/.test(key) || /(?:^|\.)\p{Lu}[\p{Lu}\p{N}_$]*$/u.test(key)) return key;
   if (/(?:^|\.)\p{Lu}[\p{L}\p{N}_$]*\.[^.]+$/u.test(key)) return key;
+  // A variable before a quoted registration name can be a shared scope.
+  if (second?.[0].endsWith(",")) return second[1];
+  if (rest && (inlineCallback.test(rest) || /^(?:async\s+)?function\b/.test(rest))) {
+    return { first: key, path: undefined, handler: rest };
+  }
 }
 // Callback parameters are useful for event registrations, but often identical across routes.
 function comparisonText(line: string) {
@@ -112,15 +131,14 @@ function statementScore(left: string, right: string, useFallback: boolean) {
     if (typeof key === "object" && typeof other === "object") {
       const sameKey = key.first === other.first, samePath = key.path === other.path;
       if (sameKey && samePath) return 2;
-      // A new verb on the old path is weaker evidence than a renamed route with the same verb.
-      if (!sameKey && key.path && other.path && httpMethod.test(key.first) && httpMethod.test(other.first)) return 0.75;
       const sameHandler = key.handler && key.handler === other.handler;
-      if (samePath && sameHandler && (key.path || useFallback)) return 1.5;
-      if (sameKey && key.path && other.path && !key.handler && !other.handler) {
+      if (sameKey && key.path && other.path && (sameHandler || !key.handler && !other.handler)) {
         const path = key.path.replace(/^\/v\d+(?=\/)/, ""), next = other.path.replace(/^\/v\d+(?=\/)/, "");
-        if (path === next) return 1.5;
+        if (path === next) return sameHandler ? 1.75 : 1.5;
         if (useFallback && (path.endsWith(next) || next.endsWith(path))) return 1.25;
       }
+      if (samePath && sameHandler && (key.path || useFallback)) return 1.5;
+      if (!sameKey && key.path && other.path && httpMethod.test(key.first) && httpMethod.test(other.first)) return 0.75;
       if (useFallback && sameKey && sameHandler) return 1.25;
     }
   }
