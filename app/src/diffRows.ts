@@ -144,30 +144,43 @@ function routeScore(key: Registration, other: Registration, useFallback: boolean
   if (useFallback && !key.handler && !other.handler && (path.endsWith(next) || next.endsWith(path))) return 1.25;
   return sameHandler ? 1.25 : 1;
 }
-function isSetting(key: Registration) {
-  return key.first.startsWith('"') && (/^(?:-?\d|true$|false$|null$)/.test(key.path ?? "") ||
-    /(?:^|\.)(?:validate|check)(?:[A-Z_$]|$)/.test(key.handler ?? ""));
+// Prefer local evidence that the first argument groups several distinct names.
+function sharesScope(neighbor: string, name: string, key: Registration) {
+  const call = statement.exec(neighbor);
+  if (!call || call[1] !== name || call[2] !== "(") return false;
+  const adjacent = callKey(name, neighbor.slice(call[0].length));
+  return typeof adjacent === "object" && adjacent.first === key.first && !!adjacent.path && adjacent.path !== key.path;
 }
-function hasEventOptions(key: Registration) {
-  const tail = key.handler ?? "";
-  return /(?:options|opts)$/i.test(tail) || (tail.startsWith("{") && !/\bhandler\b/.test(tail));
-}
-function eventScore(key: Registration, other: Registration, useFallback: boolean) {
+// A change in visibility can leave the same registration in a different scope.
+const visibility = /^(?:"(?:public|private|protected|internal)"|(.+\.)(?:public|private|protected|internal))$/i;
+function eventScore(key: Registration, other: Registration, useFallback: boolean, name: string, neighbor?: string) {
   const sameHandler = key.handler && key.handler === other.handler;
   if (key.first === other.first) {
-    if (isSetting(key) && isSetting(other)) return 1.75;
-    // Adding options keeps the original event and handler together.
+    // Adding a third argument preserves the original event and callback.
     if (!key.path || !other.path) {
       const short = key.path ? other : key, long = key.path ? key : other;
-      return short.handler === long.path || hasEventOptions(long) ? 1.75 : 1.25;
+      return short.handler === long.path || key.first.startsWith('"') ? 1.75 : 1.25;
     }
-    if (hasEventOptions(key) && hasEventOptions(other)) return 1.75;
+    // Prefer stable literal keys and qualified events over a reused callback.
+    if (key.first.startsWith('"')) return 1.75;
+    if (key.path.startsWith('"') || other.path.startsWith('"')) return 1;
+    const simplePair = !key.path.includes(".") && !other.path.includes(".");
+    if (key.first.includes(".") && (simplePair || sameHandler)) return 1.75;
+    if (simplePair && sameHandler) return 1.75;
   }
-  if (key.path && key.path === other.path) return sameHandler ? 1.5 : 1.25;
+  if (key.path && key.path === other.path) {
+    if (neighbor && sharesScope(neighbor, name, key)) return 2;
+    if (sameHandler) {
+      const scope = visibility.exec(key.first);
+      const next = visibility.exec(other.first);
+      if (scope && next && scope[1] === next[1]) return 2;
+    }
+    return sameHandler ? 1.5 : 1.25;
+  }
   if (useFallback && !key.path && !other.path && sameHandler) return 1.25;
   return 1;
 }
-function statementScore(left: string, right: string, useFallback: boolean) {
+function statementScore(left: string, right: string, useFallback: boolean, neighbor?: string) {
   if (left === right) return structural.test(left) ? 0 : 3;
   if (/^return\b/.test(left) && /^return\b/.test(right)) return 1;
   const a = statement.exec(left);
@@ -181,7 +194,7 @@ function statementScore(left: string, right: string, useFallback: boolean) {
     if (key === other) return 2;
     if (typeof key === "object" && typeof other === "object") {
       if (key.first === other.first && key.path === other.path) return 2;
-      return routeScore(key, other, useFallback) ?? eventScore(key, other, useFallback);
+      return routeScore(key, other, useFallback) ?? eventScore(key, other, useFallback, a[1], neighbor);
     }
   }
   return 1;
@@ -283,10 +296,14 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
           const shiftedLeft = left[endX - i], shiftedRight = right[endY - i];
           const cost = a.length * b.length + shiftedLeft.length * shiftedRight.length;
           const useFallback = emit && cost > similarityBudget;
-          const original = statementScore(a, b, useFallback);
+          // Look on the shorter side so an inserted call cannot supply its own evidence.
+          const reference = removed <= added ? a : b;
+          const nearby = i < limit ? limit - i - 1 : 1;
+          const neighbor = limit < 2 || removed === added ? undefined : removed < added ? left[x + nearby] : right[y + nearby];
+          const original = statementScore(reference, removed <= added ? b : a, useFallback, neighbor);
           score += original;
           if (removed === added) continue;
-          const shifted = statementScore(shiftedLeft, shiftedRight, useFallback);
+          const shifted = statementScore(reference, removed < added ? shiftedRight : shiftedLeft, useFallback, neighbor);
           gain += (shifted || -1) - original;
           // Only break ties when emitting the chosen gaps. Bound word comparisons across the file.
           if (emit && !useFallback && original === shifted && original > 0 && original < 3) {

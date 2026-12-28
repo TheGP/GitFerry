@@ -214,19 +214,29 @@ test("registration identity survives neighboring insertions in either order with
     ["openEvent, onOpen", "openEvent, onOpen, eventOptions", "closeEvent, onOpen"],
     ['"ready", onReady, captureOptions', '"ready", onReadyV2, passiveOptions', '"closed", onReady, captureOptions'],
     ["Events.Open, fallback, options", "Events.Open, onOpen, options", "Events.Close, fallback, options"],
+    ["Events.Open, fallback, config", "Events.Open, onOpen, config", "Events.Close, fallback, config"],
+    ['Events.Open, fallback, { label: "handler" }', 'Events.Open, onOpen, { label: "handler" }', 'Events.Close, fallback, { label: "handler" }'],
     ["Events.Open, handlers.log, opts", "Events.Open, handlers.open, opts", "Events.Close, handlers.log, opts"],
+    ["openEvent, log, config", "openEvent, open, config", "closeEvent, log, config"],
     ["openEvent, log, { once: true }", "openEvent, open, { once: true }", "closeEvent, log, { once: true }"],
     ['"ready", onReady', "'ready', onReadyV2", 'ready, onReady'],
     ['"pageSize", "10", validateNumber', '"pageSize", "20", validateNumber', '"retryLimit", "10", validateNumber'],
+    ['"locale", "en", validateLocale', '"locale", "fr", validateLocale', '"fallbackLocale", "en", validateLocale', "preferences"],
+    ['"locale", "en", isLocale', '"locale", "fr", isLocale', '"fallbackLocale", "en", isLocale', "preferences"],
     ["scope, Events.Open, onOpen", "newScope, Events.Open, onOpen", "scope, Events.Close, onClose"],
     ["scopes.public, uploadEvent, save", "scopes.private, uploadEvent, save", "scopes.public, healthEvent, ping"],
     ["scopes.public, uploadEvent, save", "scopes.private, uploadEvent, save", "scopes.public, healthEvent, save"],
     ["scope, events.upload, { handler: save }", "newScope, events.upload, { handler: save }", "scope, events.health, { handler: ping }"],
     ["scope, events.upload, { handler }", "newScope, events.upload, { handler }", "scope, events.health, { handler }"],
+    ['scope, "upload", { handler: save }', 'newScope, "upload", { handler: save }', 'scope, "health", { handler: ping }'],
+    ['scope, "upload", { callback: save }', 'newScope, "upload", { callback: save }', 'scope, "health", { callback: ping }'],
     ['"retryLimit", 3, validateNumber', '"retryLimit", 5, validateLimit', '"pageSize", 3, validateNumber', "preferences"],
     ['"retryLimit", 3, limit', '"retryLimit", 5, checkLimit', '"pageSize", 3, limit', "config"],
     ['scope, "upload", send', 'newScope, "upload", sendV2', 'scope, "health", health'],
     ['"public", "upload", save', '"private", "upload", save', '"public", "health", health'],
+    ['"public", "upload", checkUpload', '"private", "upload", checkUpload', '"public", "health", checkHealth'],
+    ['"public", "upload", handleUpload', '"private", "upload", handleUpload', '"public", "health", handleHealth'],
+    ['"public", "upload", persist', '"private", "upload", persist', '"public", "health", ping'],
     ['scope, "upload", save', 'newScope, "upload", save', 'scope, getHealthEvent(), ping'],
     ['scope, "open", onOpen', 'scope, "open", onOpenV2', 'scope, open, onOpen'],
     ['primary, "upload", save', 'primary, "upload", saveNew', 'secondary, "upload", backup'],
@@ -246,6 +256,15 @@ test("registration identity survives neighboring insertions in either order with
       checkNavigation(source, [...after, call(edited), call(extra)], [source.length], [after.length + 1]);
     }
   }
+});
+
+test("neighboring registrations identify a repeated scope even with arbitrary names", () => {
+  const before = ['bus.register("team", "sync", start);', 'bus.register("team", "upload", save);'];
+  const neighbor = 'bus.register("team", "sync", restart);';
+  const moved = 'bus.register("project", "upload", save);';
+  const extra = 'bus.register("team", "health", save);';
+  checkNavigation(before, [neighbor, extra, moved], [1, 2], [1, 3]);
+  checkNavigation(before, [neighbor, moved, extra], [1, 2], [1, 2]);
 });
 
 test("route navigation ignores shared callback parameters and trailing comments with or without a word budget", () => {
