@@ -214,10 +214,21 @@ test("route navigation ignores shared callback parameters and trailing comments 
     checkNavigation([...before, 'router.register(PUBLIC, "/reports/monthly", serveReport);'],
       [...after, 'router.register(PUBLIC, "/summary", serveReport);', 'router.register(PRIVATE, "/reports/monthly", serveReport); // staff only'],
       [before.length + 1], [after.length + 2]);
+    checkNavigation([...before, 'router.register(PUBLIC, "/upload", upload);'],
+      [...after, 'router.register(PUBLIC, "/upload/status", status);', 'router.register(AUTHENTICATED, "/upload", upload);'],
+      [before.length + 1], [after.length + 2]);
+    checkNavigation([...before, 'router.register(GET, "/users", auth, listUsers);'],
+      [...after, 'router.register(GET, "/stats", auth, getStats);', 'router.register(GET, "/v2/users", auth, listUsers);'],
+      [before.length + 1], [after.length + 2]);
+
+    const orderBody = ["  ship(order);", "});"];
+    checkNavigation([...before, "bus.register(orderCreated, (order) => {", ...orderBody],
+      [...after, "bus.register(paymentCreated, (payment) => {", "  capture(payment);", "});",
+        "bus.register(orderSubmitted, (order) => {", ...orderBody], [before.length + 1], [after.length + 4]);
 
     const body = ["  return listUsers();", "});"];
-    for (const params of ["req, res, next", "request, response"]) {
-      checkNavigation([...before, 'router.register(GET, "/users", async (req, res) => {', ...body],
+    for (const [path, params] of [["/users", "req, res, next"], ["/users", "request, response"], ["/v1/users", "request, response"]]) {
+      checkNavigation([...before, `router.register(GET, "${path}", async (req, res) => {`, ...body],
         [...after, 'router.register(GET, "/stats", async (req, res) => {', "  return listStats();", "});",
           `router.register(GET, "/v2/users", async (${params}) => {`, ...body], [before.length + 1], [after.length + 4]);
     }
