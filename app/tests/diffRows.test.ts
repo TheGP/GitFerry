@@ -210,11 +210,17 @@ const budgetLog = (value: number) => `log(id, ${value}); //`.padEnd(1000, "x");
 test("registration identity survives neighboring insertions in either order with or without word comparisons", () => {
   for (const [original, edited, extra] of [
     ["events.open, open", "events.open, openWithTracing", "events.close, open"],
+    ["events.open, open", "events.open, open, options", "events.close, open"],
+    ['"pageSize", "10", validateNumber', '"pageSize", "20", validateNumber', '"retryLimit", "10", validateNumber'],
+    ["scope, Events.Open, onOpen", "newScope, Events.Open, onOpen", "scope, Events.Close, onClose"],
+    ['scope, "upload", send', 'newScope, "upload", sendV2', 'scope, "health", health'],
     ['primary, "upload", save', 'primary, "upload", saveNew', 'secondary, "upload", backup'],
     ['"GET", "/customers", listCustomers', '"GET", "/accounts", listCustomers', '"HEAD", "/customers", listCustomers'],
     ['GET, "/users", match(/^api\\//), listUsers', 'GET, "/members", match(/^api\\//), listUsers',
       'GET, "/stats", match(/^api\\//), getStats'],
     ['GET, "/users", listUsers', 'GET, "/members", listUsers', 'GET, "/v2/users", listV2'],
+    ['GET, "/users", listUsers', 'GET, "/v2/users", auth, listUsers', 'GET, "/stats", listUsers'],
+    ['GET, "/users", wrap(listUsers, opts)', 'GET, "/members", wrap(listUsers, opts)', 'GET, "/v2/users", wrap(listV2, opts)'],
   ]) {
     const call = (args: string) => `registry.register(${args});`;
     for (const exhausted of [false, true]) {

@@ -62,6 +62,7 @@ function lineMapper(blocks: EditBlock[]): LineMapper {
 const structural = /^[\s{}()\[\],;]*$/;
 const statement = /^(?:(?:await|const|let|var)\s+)?([\p{L}_$][\p{L}\p{N}_$.]*)(\(|\s*=(?![=>]))/u;
 const quotedKey = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*[,)]/;
+const bareKey = /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u;
 const inlineCallback = /(?:^|,)\s*(?:async\s*)?(?:\([^()]*\)|[\p{L}_$][\p{L}\p{N}_$]*)\s*=>\s*\{$/u;
 const httpMethod = /^(?:GET|HEAD|POST|PUT|DELETE|CONNECT|OPTIONS|TRACE|PATCH)$/i;
 function registrationTail(text: string) {
@@ -88,23 +89,28 @@ function registrationTail(text: string) {
 function callKey(name: string, args: string) {
   const quoted = quotedKey.exec(args);
   if (!/(?:^|\.)(?:set|register)$/.test(name)) return quoted?.[1];
-  const first = quoted ?? /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u.exec(args);
+  const first = quoted ?? bareKey.exec(args);
   if (!first) return;
   const key = first[1];
   const rest = name.endsWith("register") && first[0].endsWith(",") ? args.slice(first[0].length).trimStart() : "";
-  const second = rest ? quotedKey.exec(rest) : null;
-  if (second?.[0].endsWith(",")) {
+  if (rest) {
+    const method = quoted ? key.slice(1, -1) : key;
+    const second = quotedKey.exec(rest) ?? bareKey.exec(rest);
+    if (!second?.[0].endsWith(",")) return { first: method, path: undefined, handler: registrationTail(rest), quoted: !!quoted };
     // Keep the scope and name together, plus all handlers after any shared middleware.
+    const path = /^['"]/.test(second[1]) ? second[1].slice(1, -1) : second[1];
     const tail = registrationTail(rest.slice(second[0].length).trimStart());
     const handler = inlineCallback.test(tail) ? undefined : tail.replace(/\)(?:\s*;)?$/, "").trimEnd();
-    const method = quoted ? key.slice(1, -1) : key;
-    const path = second[1].slice(1, -1);
-    return { first: path.startsWith("/") && httpMethod.test(method) ? method.toUpperCase() : method, path, handler };
+    return { first: path.startsWith("/") && httpMethod.test(method) ? method.toUpperCase() : method, path, handler, quoted: !!quoted };
   }
-  if (rest && !quoted) return { first: key, path: undefined, handler: registrationTail(rest) };
   if (quoted) return key;
   if (/^-?\d/.test(key) || /(?:^|\.)\p{Lu}[\p{Lu}\p{N}_$]*$/u.test(key)) return key;
   if (/(?:^|\.)\p{Lu}[\p{L}\p{N}_$]*\.[^.]+$/u.test(key)) return key;
+}
+function lastHandler(handlers: string) {
+  // For a nested call the last comma can belong to its arguments.
+  const last = handlers.slice(handlers.lastIndexOf(",") + 1).trimStart();
+  return /^[\p{L}_$][\p{L}\p{N}_$.]*$/u.test(last) ? last : handlers;
 }
 // Callback parameters are useful for event registrations, but often identical across routes.
 function comparisonText(line: string) {
@@ -133,13 +139,17 @@ function statementScore(left: string, right: string, useFallback: boolean) {
       if (key.path?.startsWith("/") && other.path?.startsWith("/")) {
         if (sameKey) {
           const path = key.path.replace(/^\/v\d+(?=\/)/, ""), next = other.path.replace(/^\/v\d+(?=\/)/, "");
-          if (path === next && sameHandler) return 1.75;
+          if (path === next && key.handler && other.handler && lastHandler(key.handler) === lastHandler(other.handler)) return 1.75;
           if (sameHandler && httpMethod.test(key.first)) return 1.5;
           if (path === next) return !key.handler && !other.handler ? 1.5 : 1.25;
           if (useFallback && !key.handler && !other.handler && (path.endsWith(next) || next.endsWith(path))) return 1.25;
         } else if (httpMethod.test(key.first) && httpMethod.test(other.first)) {
           return samePath && sameHandler ? 1.25 : 0.75;
         }
+      } else {
+        // A quoted first key can name a setting whose default value changed.
+        if (sameKey && (key.quoted && other.quoted || !key.path || !other.path)) return 1.75;
+        if (samePath && key.path) return sameHandler ? 1.5 : 1.25;
       }
       if (samePath && sameHandler && (key.path || useFallback)) return 1.5;
       if (sameKey && sameHandler) return 1.25;
