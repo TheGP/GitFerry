@@ -233,11 +233,20 @@ test("route navigation ignores shared callback parameters and trailing comments 
     checkNavigation([...before, "bus.register(Events.Open, (ctx) => {", "  open(ctx);", "});"],
       [...after, "bus.register(Events.Close, (ctx) => {", "  close(ctx);", "});",
         "bus.register(Events.Open, ctx => {", "  open(ctx);", "});"], [before.length + 1], [after.length + 4]);
+    checkNavigation([...before, "bus.register(Events.Open, ctx => {", "  open(ctx);", "});"],
+      [...after, "bus.register(Events.Close, ctx => {", "  close(ctx);", "});",
+        "bus.register(Events.Open, function (ctx) {", "  open(ctx);", "});"], [before.length + 1], [after.length + 4]);
 
     const body = ["  return listUsers();", "});"];
     checkNavigation([...before, 'router.register("GET", "/users", async (req, res) => {', ...body],
-      [...after, 'router.register("GET", "/stats", async (req, res) => {', "  return listStats();", "});",
-        'router.register("GET", "/v2/users", async (request, response) => {', ...body], [before.length + 1], [after.length + 4]);
+      [...after, 'router.register("POST", "/users", async (req, res) => {', "  return createUser();", "});",
+        'router.register("GET", "/members", async (req, res) => {', ...body], [before.length + 1], [after.length + 4]);
+    for (const quote of ['"', "'"]) {
+      checkNavigation([...before, 'router.register("GET", "/users", async (req, res) => {', ...body],
+        [...after, 'router.register("GET", "/stats", async (req, res) => {', "  return listStats();", "});",
+          `router.register(${quote}GET${quote}, ${quote}/v2/users${quote}, async (request, response) => {`, ...body],
+        [before.length + 1], [after.length + 4]);
+    }
     checkNavigation([...before, 'router.register(GET, "/v1/users", async (req, res) => {', ...body],
       [...after, 'router.register(GET, "/admin/users", async (req, res) => {', "  return listAdmins();", "});",
         'router.register(GET, "/users", async (request, response) => {', ...body], [before.length + 1], [after.length + 4]);
@@ -249,10 +258,14 @@ test("route navigation ignores shared callback parameters and trailing comments 
   }
 });
 
-test("long whitespace after a wrapped handler keeps later arguments distinct", () => {
-  const args = `wrap(handler)${" ".repeat(16_000)}, `;
-  checkNavigation([`router.register(GET, "/users", ${args}users);`],
-    [`router.register(GET, "/stats", ${args}stats);`, `router.register(GET, "/v2/users", ${args}users);`], [1], [2]);
+test("long whitespace and quoted comment markers keep route matching fast and preserve later arguments", () => {
+  for (const args of [`wrap(handler)${" ".repeat(16_000)}, `, `wrap("${")/*".repeat(4_000)}"), `]) {
+    const start = performance.now();
+    checkNavigation([`router.register(GET, "/users", ${args}users);`],
+      [`router.register(GET, "/stats", ${args}stats);`, `router.register(GET, "/v2/users", ${args}users);`], [1], [2]);
+    // Allow ample CI headroom while catching multi-second regex backtracking.
+    assert.ok(performance.now() - start < 1_000, "route matching took over a second");
+  }
 });
 
 test("matching setting keys take priority over matching values", () => {
