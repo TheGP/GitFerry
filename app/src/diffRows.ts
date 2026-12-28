@@ -101,17 +101,13 @@ function callKey(name: string, args: string): string | Registration | undefined 
   if (rest) {
     const first = registrationName(key);
     const second = quotedKey.exec(rest) ?? bareKey.exec(rest);
-    if (!second?.[0].endsWith(",")) return { first, handler: registrationTail(rest) };
+    // The second argument may be a scoped name or a handler. Keep both signals.
+    const hasThird = second !== null && second[0].endsWith(",");
+    const tail = registrationTail(hasThird ? rest.slice(second[0].length).trimStart() : rest)
+      .replace(/\)(?:\s*;)?$/, "").trimEnd();
+    if (!hasThird) return { first, handler: tail };
     const path = registrationName(second[1]);
-    const tail = registrationTail(rest.slice(second[0].length).trimStart());
-    // In register(event, handler, options) the handler is not a scoped name.
-    const hasOptions = /^(?:\{|(?:options|opts)\s*\))/.test(tail);
-    const isQualifiedEvent = !quoted && key.includes(".") && !path.includes(".");
-    if ((hasOptions || isQualifiedEvent) && /(?:^|\.)[\p{Ll}_$][\p{L}\p{N}_$]*$/u.test(path)) {
-      return { first, handler: registrationTail(rest) };
-    }
-    // Keep the scope and name together, plus all handlers after any shared middleware.
-    const handler = inlineCallback.test(tail) ? undefined : tail.replace(/\)(?:\s*;)?$/, "").trimEnd();
+    const handler = inlineCallback.test(tail) ? undefined : tail;
     if (!path.startsWith('"/')) return { first, path, handler };
     const method = quoted ? key.slice(1, -1) : key;
     return { first: httpMethod.test(method) ? method.toUpperCase() : first, path: path.slice(1, -1), handler };
@@ -148,14 +144,25 @@ function routeScore(key: Registration, other: Registration, useFallback: boolean
   if (useFallback && !key.handler && !other.handler && (path.endsWith(next) || next.endsWith(path))) return 1.25;
   return sameHandler ? 1.25 : 1;
 }
-function settingScore(name: string, key: Registration, other: Registration) {
-  // A shared validator supports a setting key. A shared quoted scope alone does not.
-  if (key.first !== other.first || !key.first.startsWith('"')) return;
-  if (key.handler && key.handler === other.handler || /(?:^|\.)settings\.register$/i.test(name)) return 1.75;
+function isSetting(key: Registration) {
+  return key.first.startsWith('"') && (/^(?:-?\d|true$|false$|null$)/.test(key.path ?? "") ||
+    /(?:^|\.)(?:validate|check)(?:[A-Z_$]|$)/.test(key.handler ?? ""));
+}
+function hasEventOptions(key: Registration) {
+  const tail = key.handler ?? "";
+  return /(?:options|opts)$/i.test(tail) || (tail.startsWith("{") && !/\bhandler\b/.test(tail));
 }
 function eventScore(key: Registration, other: Registration, useFallback: boolean) {
   const sameHandler = key.handler && key.handler === other.handler;
-  if (key.first === other.first && (!key.path || !other.path || sameHandler)) return 1.25;
+  if (key.first === other.first) {
+    if (isSetting(key) && isSetting(other)) return 1.75;
+    // Adding options keeps the original event and handler together.
+    if (!key.path || !other.path) {
+      const short = key.path ? other : key, long = key.path ? key : other;
+      return short.handler === long.path || hasEventOptions(long) ? 1.75 : 1.25;
+    }
+    if (hasEventOptions(key) && hasEventOptions(other)) return 1.75;
+  }
   if (key.path && key.path === other.path) return sameHandler ? 1.5 : 1.25;
   if (useFallback && !key.path && !other.path && sameHandler) return 1.25;
   return 1;
@@ -174,7 +181,7 @@ function statementScore(left: string, right: string, useFallback: boolean) {
     if (key === other) return 2;
     if (typeof key === "object" && typeof other === "object") {
       if (key.first === other.first && key.path === other.path) return 2;
-      return routeScore(key, other, useFallback) ?? settingScore(a[1], key, other) ?? eventScore(key, other, useFallback);
+      return routeScore(key, other, useFallback) ?? eventScore(key, other, useFallback);
     }
   }
   return 1;

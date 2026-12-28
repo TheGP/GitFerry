@@ -208,15 +208,23 @@ test("route navigation follows renamed paths and distinguishes methods on the sa
 const budgetLog = (value: number) => `log(id, ${value}); //`.padEnd(1000, "x");
 
 test("registration identity survives neighboring insertions in either order with or without word comparisons", () => {
-  for (const [original, edited, extra] of [
+  for (const [original, edited, extra, receiver = "registry"] of [
     ["events.open, open", "events.open, openWithTracing", "events.close, open"],
     ["events.open, open", "events.open, open, options", "events.close, open"],
+    ["openEvent, onOpen", "openEvent, onOpen, eventOptions", "closeEvent, onOpen"],
+    ['"ready", onReady, captureOptions', '"ready", onReadyV2, passiveOptions', '"closed", onReady, captureOptions'],
     ["Events.Open, fallback, options", "Events.Open, onOpen, options", "Events.Close, fallback, options"],
     ["Events.Open, handlers.log, opts", "Events.Open, handlers.open, opts", "Events.Close, handlers.log, opts"],
     ["openEvent, log, { once: true }", "openEvent, open, { once: true }", "closeEvent, log, { once: true }"],
     ['"ready", onReady', "'ready', onReadyV2", 'ready, onReady'],
     ['"pageSize", "10", validateNumber', '"pageSize", "20", validateNumber', '"retryLimit", "10", validateNumber'],
     ["scope, Events.Open, onOpen", "newScope, Events.Open, onOpen", "scope, Events.Close, onClose"],
+    ["scopes.public, uploadEvent, save", "scopes.private, uploadEvent, save", "scopes.public, healthEvent, ping"],
+    ["scopes.public, uploadEvent, save", "scopes.private, uploadEvent, save", "scopes.public, healthEvent, save"],
+    ["scope, events.upload, { handler: save }", "newScope, events.upload, { handler: save }", "scope, events.health, { handler: ping }"],
+    ["scope, events.upload, { handler }", "newScope, events.upload, { handler }", "scope, events.health, { handler }"],
+    ['"retryLimit", 3, validateNumber', '"retryLimit", 5, validateLimit', '"pageSize", 3, validateNumber', "preferences"],
+    ['"retryLimit", 3, limit', '"retryLimit", 5, checkLimit', '"pageSize", 3, limit', "config"],
     ['scope, "upload", send', 'newScope, "upload", sendV2', 'scope, "health", health'],
     ['"public", "upload", save', '"private", "upload", save', '"public", "health", health'],
     ['scope, "upload", save', 'newScope, "upload", save', 'scope, getHealthEvent(), ping'],
@@ -229,7 +237,7 @@ test("registration identity survives neighboring insertions in either order with
     ['GET, "/users", listUsers', 'GET, "/v2/users", auth, listUsers', 'GET, "/stats", listUsers'],
     ['GET, "/users", wrap(listUsers, opts)', 'GET, "/members", wrap(listUsers, opts)', 'GET, "/v2/users", wrap(listV2, opts)'],
   ]) {
-    const call = (args: string) => `registry.register(${args});`;
+    const call = (args: string) => `${receiver}.register(${args});`;
     for (const exhausted of [false, true]) {
       const before = exhausted ? [budgetLog(1), "// registrations"] : [];
       const after = exhausted ? [budgetLog(2), budgetLog(3), "// registrations"] : [];
