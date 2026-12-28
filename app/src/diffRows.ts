@@ -62,24 +62,26 @@ function lineMapper(blocks: EditBlock[]): LineMapper {
 const structural = /^[\s{}()\[\],;]*$/;
 const statement = /^(?:(?:await|const|let|var)\s+)?([\p{L}_$][\p{L}\p{N}_$.]*)(\(|\s*=(?![=>]))/u;
 const quotedKey = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*[,)]/;
-const inlineCallback = /(?:^|,)\s*(?:async\s*)?\([^()]*\)\s*=>\s*\{$/;
+const inlineCallback = /(?:^|,)\s*(?:async\s*)?(?:\([^()]*\)|[\p{L}_$][\p{L}\p{N}_$]*)\s*=>\s*\{$/u;
+const callEnd = /\)(?:\s*;)?\s*(?:\/\/.*|\/\*(?:[^*]|\*(?!\/))*\*\/)?$/;
 function callKey(name: string, args: string) {
-  const quoted = quotedKey.exec(args)?.[1];
-  if (quoted || !/(?:^|\.)(?:set|register)$/.test(name)) return quoted;
-  const first = /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u.exec(args);
+  const quoted = quotedKey.exec(args);
+  if (!/(?:^|\.)(?:set|register)$/.test(name)) return quoted?.[1];
+  const first = quoted ?? /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u.exec(args);
   if (!first) return;
-  if (name.endsWith("register")) {
+  if (name.endsWith("register") && first[0].endsWith(",")) {
     const rest = args.slice(first[0].length);
     const route = quotedKey.exec(rest);
     if (route?.[1][1] === "/" && route[0].endsWith(",")) {
       // Keep the full argument list: the first argument may just be shared middleware.
       const tail = rest.slice(route[0].length).trimStart();
-      const handler = inlineCallback.test(tail) ? undefined : tail.replace(/\)\s*;?\s*(?:\/\/.*)?$/, "");
+      const handler = inlineCallback.test(tail) ? undefined : tail.replace(callEnd, "").trimEnd();
       return { first: first[1], path: route[1].slice(1, -1), handler };
     }
-    if (inlineCallback.test(rest)) return { first: first[1], path: undefined, handler: rest.trimStart() };
+    if (!quoted && inlineCallback.test(rest)) return { first: first[1], path: undefined, handler: rest.trimStart() };
   }
   const key = first[1];
+  if (quoted) return key;
   if (/^-?\d/.test(key) || /(?:^|\.)\p{Lu}[\p{Lu}\p{N}_$]*$/u.test(key)) return key;
   if (/(?:^|\.)\p{Lu}[\p{L}\p{N}_$]*\.[^.]+$/u.test(key)) return key;
 }
@@ -110,7 +112,8 @@ function statementScore(left: string, right: string, useFallback: boolean) {
       if (samePath && sameHandler && (key.path || useFallback)) return 1.5;
       if (useFallback && sameKey && key.path && other.path && !key.handler && !other.handler) {
         const path = key.path.replace(/^\/v\d+(?=\/)/, ""), next = other.path.replace(/^\/v\d+(?=\/)/, "");
-        if (path.endsWith(next) || next.endsWith(path)) return 1.5;
+        if (path === next) return 1.5;
+        if (path.endsWith(next) || next.endsWith(path)) return 1.25;
       }
       if (useFallback && sameKey && sameHandler) return 1.25;
     }

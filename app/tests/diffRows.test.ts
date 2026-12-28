@@ -220,19 +220,39 @@ test("route navigation ignores shared callback parameters and trailing comments 
     checkNavigation([...before, 'router.register(GET, "/users", auth, listUsers);'],
       [...after, 'router.register(GET, "/stats", auth, getStats);', 'router.register(GET, "/v2/users", auth, listUsers);'],
       [before.length + 1], [after.length + 2]);
+    for (const ending of [" );", "); /* new API */"]) {
+      checkNavigation([...before, 'router.register(GET, "/users", listUsers);'],
+        [...after, 'router.register(GET, "/stats", getStats);', `router.register(GET, "/v2/users", listUsers${ending}`],
+        [before.length + 1], [after.length + 2]);
+    }
 
     const orderBody = ["  ship(order);", "});"];
     checkNavigation([...before, "bus.register(orderCreated, (order) => {", ...orderBody],
       [...after, "bus.register(paymentCreated, (payment) => {", "  capture(payment);", "});",
         "bus.register(orderSubmitted, (order) => {", ...orderBody], [before.length + 1], [after.length + 4]);
+    checkNavigation([...before, "bus.register(Events.Open, (ctx) => {", "  open(ctx);", "});"],
+      [...after, "bus.register(Events.Close, (ctx) => {", "  close(ctx);", "});",
+        "bus.register(Events.Open, ctx => {", "  open(ctx);", "});"], [before.length + 1], [after.length + 4]);
 
     const body = ["  return listUsers();", "});"];
+    checkNavigation([...before, 'router.register("GET", "/users", async (req, res) => {', ...body],
+      [...after, 'router.register("GET", "/stats", async (req, res) => {', "  return listStats();", "});",
+        'router.register("GET", "/v2/users", async (request, response) => {', ...body], [before.length + 1], [after.length + 4]);
+    checkNavigation([...before, 'router.register(GET, "/v1/users", async (req, res) => {', ...body],
+      [...after, 'router.register(GET, "/admin/users", async (req, res) => {', "  return listAdmins();", "});",
+        'router.register(GET, "/users", async (request, response) => {', ...body], [before.length + 1], [after.length + 4]);
     for (const [path, params] of [["/users", "req, res, next"], ["/users", "request, response"], ["/v1/users", "request, response"]]) {
       checkNavigation([...before, `router.register(GET, "${path}", async (req, res) => {`, ...body],
         [...after, 'router.register(GET, "/stats", async (req, res) => {', "  return listStats();", "});",
           `router.register(GET, "/v2/users", async (${params}) => {`, ...body], [before.length + 1], [after.length + 4]);
     }
   }
+});
+
+test("long whitespace after a wrapped handler keeps later arguments distinct", () => {
+  const args = `wrap(handler)${" ".repeat(16_000)}, `;
+  checkNavigation([`router.register(GET, "/users", ${args}users);`],
+    [`router.register(GET, "/stats", ${args}stats);`, `router.register(GET, "/v2/users", ${args}users);`], [1], [2]);
 });
 
 test("matching setting keys take priority over matching values", () => {
