@@ -70,9 +70,10 @@ function registrationTail(text: string) {
   let quote = "";
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
+    // An escaped slash can sit next to the closing slash of a regex literal.
+    if (char === "\\") { i++; continue; }
     if (quote) {
-      if (char === "\\") i++;
-      else if (char === quote) quote = "";
+      if (char === quote) quote = "";
     } else if (char === '"' || char === "'" || char === "`") quote = char;
     else if (text.startsWith("//", i)) return text.slice(0, i).trimEnd();
     else if (text.startsWith("/*", i)) {
@@ -92,21 +93,18 @@ function callKey(name: string, args: string) {
   const key = first[1];
   const rest = name.endsWith("register") && first[0].endsWith(",") ? args.slice(first[0].length).trimStart() : "";
   const second = rest ? quotedKey.exec(rest) : null;
-  if (second?.[1][1] === "/" && second[0].endsWith(",")) {
-    // Keep the full argument list: the first argument may just be shared middleware.
+  if (second?.[0].endsWith(",")) {
+    // Keep the scope and name together, plus all handlers after any shared middleware.
     const tail = registrationTail(rest.slice(second[0].length).trimStart());
     const handler = inlineCallback.test(tail) ? undefined : tail.replace(/\)(?:\s*;)?$/, "").trimEnd();
     const method = quoted ? key.slice(1, -1) : key;
-    return { first: httpMethod.test(method) ? method.toUpperCase() : method, path: second[1].slice(1, -1), handler };
+    const path = second[1].slice(1, -1);
+    return { first: path.startsWith("/") && httpMethod.test(method) ? method.toUpperCase() : method, path, handler };
   }
+  if (rest && !quoted) return { first: key, path: undefined, handler: registrationTail(rest) };
   if (quoted) return key;
   if (/^-?\d/.test(key) || /(?:^|\.)\p{Lu}[\p{Lu}\p{N}_$]*$/u.test(key)) return key;
   if (/(?:^|\.)\p{Lu}[\p{L}\p{N}_$]*\.[^.]+$/u.test(key)) return key;
-  // A variable before a quoted registration name can be a shared scope.
-  if (second?.[0].endsWith(",")) return second[1];
-  if (rest && (inlineCallback.test(rest) || /^(?:async\s+)?function\b/.test(rest))) {
-    return { first: key, path: undefined, handler: rest };
-  }
 }
 // Callback parameters are useful for event registrations, but often identical across routes.
 function comparisonText(line: string) {
@@ -114,7 +112,7 @@ function comparisonText(line: string) {
   const call = statement.exec(line);
   if (!call || call[2] !== "(") return line;
   const key = callKey(call[1], line.slice(call[0].length));
-  return typeof key === "object" && key.path ? line.replace(inlineCallback, "") : line;
+  return typeof key === "object" && key.path?.startsWith("/") ? line.replace(inlineCallback, "") : line;
 }
 function statementScore(left: string, right: string, useFallback: boolean) {
   if (left === right) return structural.test(left) ? 0 : 3;
@@ -132,14 +130,19 @@ function statementScore(left: string, right: string, useFallback: boolean) {
       const sameKey = key.first === other.first, samePath = key.path === other.path;
       if (sameKey && samePath) return 2;
       const sameHandler = key.handler && key.handler === other.handler;
-      if (sameKey && key.path && other.path && (sameHandler || !key.handler && !other.handler)) {
-        const path = key.path.replace(/^\/v\d+(?=\/)/, ""), next = other.path.replace(/^\/v\d+(?=\/)/, "");
-        if (path === next) return sameHandler ? 1.75 : 1.5;
-        if (useFallback && (path.endsWith(next) || next.endsWith(path))) return 1.25;
+      if (key.path?.startsWith("/") && other.path?.startsWith("/")) {
+        if (sameKey) {
+          const path = key.path.replace(/^\/v\d+(?=\/)/, ""), next = other.path.replace(/^\/v\d+(?=\/)/, "");
+          if (path === next && sameHandler) return 1.75;
+          if (sameHandler && httpMethod.test(key.first)) return 1.5;
+          if (path === next) return !key.handler && !other.handler ? 1.5 : 1.25;
+          if (useFallback && !key.handler && !other.handler && (path.endsWith(next) || next.endsWith(path))) return 1.25;
+        } else if (httpMethod.test(key.first) && httpMethod.test(other.first)) {
+          return samePath && sameHandler ? 1.25 : 0.75;
+        }
       }
       if (samePath && sameHandler && (key.path || useFallback)) return 1.5;
-      if (!sameKey && key.path && other.path && httpMethod.test(key.first) && httpMethod.test(other.first)) return 0.75;
-      if (useFallback && sameKey && sameHandler) return 1.25;
+      if (sameKey && sameHandler) return 1.25;
     }
   }
   return 1;
