@@ -217,6 +217,10 @@ test("registration identity survives neighboring insertions in either order with
     ["Events.Open, fallback, config", "Events.Open, onOpen, config", "Events.Close, fallback, config"],
     ['Events.Open, fallback, { label: "handler" }', 'Events.Open, onOpen, { label: "handler" }', 'Events.Close, fallback, { label: "handler" }'],
     ["Events.Open, handlers.log, opts", "Events.Open, handlers.open, opts", "Events.Close, handlers.log, opts"],
+    ["openEvent, log, { once: true }", "openEvent, open, { once: false }", "closeEvent, log, { once: true }"],
+    ["openEvent, handlers.log, options", "openEvent, handlers.open, options", "closeEvent, handlers.log, options"],
+    ["Events.Open, handlers.log, options", "Events.Open, handlers.open, debugOptions", "Events.Close, handlers.log, options"],
+    ["Events.Public, fallback, options", "Events.Public, publish, options", "Events.Private, fallback, options"],
     ["openEvent, log, config", "openEvent, open, config", "closeEvent, log, config"],
     ["openEvent, log, { once: true }", "openEvent, open, { once: true }", "closeEvent, log, { once: true }"],
     ['"ready", onReady', "'ready', onReadyV2", 'ready, onReady'],
@@ -233,6 +237,13 @@ test("registration identity survives neighboring insertions in either order with
     ['"retryLimit", 3, validateNumber', '"retryLimit", 5, validateLimit', '"pageSize", 3, validateNumber', "preferences"],
     ['"retryLimit", 3, limit', '"retryLimit", 5, checkLimit', '"pageSize", 3, limit', "config"],
     ['scope, "upload", send', 'newScope, "upload", sendV2', 'scope, "health", health'],
+    ['"public", false, validate', '"public", true, validate', '"private", false, validate', "settings"],
+    ['"team", "upload", save', '"project", "upload", save', '"team", "health", ping', "bus"],
+    ["groups.team, uploadEvent, save", "groups.project, uploadEvent, save", "groups.team, healthEvent, ping"],
+    ["scope, upload, save", "newScope, upload, save", "scope, health, ping"],
+    ["groups.team, Events.Upload, save", "groups.project, Events.Upload, save", "groups.team, Events.Health, ping"],
+    ['"locale", "en", isLocale', '"locale", "fr", isLocale', '"fallbackLocale", "en", isLocale'],
+    ["scope, uploadEvent, save", "newScope, uploadEvent, save", "scope, healthEvent, save"],
     ['"public", "upload", save', '"private", "upload", save', '"public", "health", health'],
     ['"public", "upload", checkUpload', '"private", "upload", checkUpload', '"public", "health", checkHealth'],
     ['"public", "upload", handleUpload', '"private", "upload", handleUpload', '"public", "health", handleHealth'],
@@ -258,13 +269,20 @@ test("registration identity survives neighboring insertions in either order with
   }
 });
 
-test("neighboring registrations identify a repeated scope even with arbitrary names", () => {
-  const before = ['bus.register("team", "sync", start);', 'bus.register("team", "upload", save);'];
-  const neighbor = 'bus.register("team", "sync", restart);';
-  const moved = 'bus.register("project", "upload", save);';
-  const extra = 'bus.register("team", "health", save);';
-  checkNavigation(before, [neighbor, extra, moved], [1, 2], [1, 3]);
-  checkNavigation(before, [neighbor, moved, extra], [1, 2], [1, 2]);
+test("editing a neighboring registration does not change the selected scope or listener", () => {
+  for (const [neighbor, changed, original, edited, extra] of [
+    ['"team", "sync", start', '"team", "sync", restart', '"team", "upload", save', '"project", "upload", save', '"team", "health", save'],
+    ['"ready", audit, options', '"ready", audit, newOptions', '"ready", fallback, options', '"ready", onReady, options', '"closed", fallback, options'],
+  ]) {
+    const call = (args: string) => `bus.register(${args});`;
+    const before = [call(neighbor), call(original)];
+    for (const first of [before[0], call(changed)]) {
+      checkNavigation(before, [first, call(extra), call(edited)], [1, 2], [1, 3]);
+      checkNavigation(before, [first, call(edited), call(extra)], [1, 2], [1, 2]);
+    }
+    const text = ["@@ -1,2 +1,3 @@", " " + before[0], "-" + before[1], "+" + call(extra), "+" + call(edited)].join("\n");
+    assert.deepEqual(workingLineMapper({ text, truncated: false })([2]), [3]);
+  }
 });
 
 test("route navigation ignores shared callback parameters and trailing comments with or without a word budget", () => {

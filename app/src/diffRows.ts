@@ -64,6 +64,7 @@ const statement = /^(?:(?:await|const|let|var)\s+)?([\p{L}_$][\p{L}\p{N}_$.]*)(\
 const quotedKey = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*[,)]/;
 const bareKey = /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u;
 const inlineCallback = /(?:^|,)\s*(?:async\s*)?(?:\([^()]*\)|[\p{L}_$][\p{L}\p{N}_$]*)\s*=>\s*\{$/u;
+const enumMember = /(?:^|\.)\p{Lu}[\p{L}\p{N}_$]*\.[^.]+$/u;
 const httpMethod = /^(?:GET|HEAD|POST|PUT|DELETE|CONNECT|OPTIONS|TRACE|PATCH)$/i;
 function registrationTail(text: string) {
   // Skip quoted markers and consume each comment once, including globs inside it.
@@ -114,7 +115,7 @@ function callKey(name: string, args: string): string | Registration | undefined 
   }
   if (quoted) return key;
   if (/^-?\d/.test(key) || /(?:^|\.)\p{Lu}[\p{Lu}\p{N}_$]*$/u.test(key)) return key;
-  if (/(?:^|\.)\p{Lu}[\p{L}\p{N}_$]*\.[^.]+$/u.test(key)) return key;
+  if (enumMember.test(key)) return key;
 }
 function lastHandler(handlers: string) {
   // For a nested call the last comma can belong to its arguments.
@@ -144,43 +145,48 @@ function routeScore(key: Registration, other: Registration, useFallback: boolean
   if (useFallback && !key.handler && !other.handler && (path.endsWith(next) || next.endsWith(path))) return 1.25;
   return sameHandler ? 1.25 : 1;
 }
-// Prefer local evidence that the first argument groups several distinct names.
-function sharesScope(neighbor: string, name: string, key: Registration) {
-  const call = statement.exec(neighbor);
-  if (!call || call[1] !== name || call[2] !== "(") return false;
-  const adjacent = callKey(name, neighbor.slice(call[0].length));
-  return typeof adjacent === "object" && adjacent.first === key.first && !!adjacent.path && adjacent.path !== key.path;
+// Compare the two changing arguments when one candidate keeps the first
+// and the other keeps the second. Related identifiers often share a suffix
+// (openEvent / closeEvent) or a qualifier (Events.Open / Events.Close).
+function identifierFamily(value: string, alternate: string) {
+  const suffix = /[A-Z][a-z0-9]+$/.exec(value)?.[0];
+  if (suffix && alternate.endsWith(suffix)) return 2;
+  const dot = value.lastIndexOf(".");
+  if (dot < 1 || !alternate.startsWith(value.slice(0, dot + 1))) return 0;
+  return enumMember.test(value) ? 2 : 1;
 }
-// A change in visibility can leave the same registration in a different scope.
-const visibility = /^(?:"(?:public|private|protected|internal)"|(.+\.)(?:public|private|protected|internal))$/i;
-function eventScore(key: Registration, other: Registration, useFallback: boolean, name: string, neighbor?: string) {
+function eventScore(key: Registration, other: Registration, useFallback: boolean, name: string, alternative: string) {
   const sameHandler = key.handler && key.handler === other.handler;
   if (key.first === other.first) {
-    // Adding a third argument preserves the original event and callback.
     if (!key.path || !other.path) {
       const short = key.path ? other : key, long = key.path ? key : other;
       return short.handler === long.path || key.first.startsWith('"') ? 1.75 : 1.25;
     }
-    // Prefer stable literal keys and qualified events over a reused callback.
-    if (key.first.startsWith('"')) return 1.75;
-    if (key.path.startsWith('"') || other.path.startsWith('"')) return 1;
-    const simplePair = !key.path.includes(".") && !other.path.includes(".");
-    if (key.first.includes(".") && (simplePair || sameHandler)) return 1.75;
-    if (simplePair && sameHandler) return 1.75;
+    return 1.5;
   }
-  if (key.path && key.path === other.path) {
-    if (neighbor && sharesScope(neighbor, name, key)) return 2;
-    if (sameHandler) {
-      const scope = visibility.exec(key.first);
-      const next = visibility.exec(other.first);
-      if (scope && next && scope[1] === next[1]) return 2;
-    }
+  if (!key.path || key.path !== other.path) {
+    return useFallback && !key.path && !other.path && sameHandler ? 1.25 : 1;
+  }
+  const call = statement.exec(alternative);
+  const rival = call && call[1] === name && call[2] === "(" ? callKey(name, alternative.slice(call[0].length)) : undefined;
+  if (typeof rival !== "object" || rival.first !== key.first || !rival.path || rival.path === key.path) {
     return sameHandler ? 1.5 : 1.25;
   }
-  if (useFallback && !key.path && !other.path && sameHandler) return 1.25;
-  return 1;
+  // Both candidates retain one argument. Prefer a quoted name over a callback,
+  // except for key/default pairs where the second string is a setting value.
+  if (key.path.startsWith('"')) {
+    const isDefault = key.first.startsWith('"') && (/^"-?\d+(?:\.\d+)?"$/.test(key.path) ||
+      (sameHandler && rival.handler === key.handler && other.first.toLowerCase().endsWith(key.first.slice(1).toLowerCase())) ||
+      /(?:^|\.)(?:settings|preferences|config)\.register$/i.test(name));
+    return isDefault ? 1.25 : 1.75;
+  }
+  if (key.first.startsWith('"')) return 1.25;
+  const first = identifierFamily(key.first, other.first), second = identifierFamily(key.path, rival.path);
+  if (first !== second) return second > first ? 1.75 : 1.25;
+  // With no distinguishing name, keep a name/callback pair together.
+  return sameHandler && rival.handler !== key.handler && !key.handler?.startsWith("{") ? 1.75 : 1.25;
 }
-function statementScore(left: string, right: string, useFallback: boolean, neighbor?: string) {
+function statementScore(left: string, right: string, useFallback: boolean, alternative: string) {
   if (left === right) return structural.test(left) ? 0 : 3;
   if (/^return\b/.test(left) && /^return\b/.test(right)) return 1;
   const a = statement.exec(left);
@@ -194,7 +200,7 @@ function statementScore(left: string, right: string, useFallback: boolean, neigh
     if (key === other) return 2;
     if (typeof key === "object" && typeof other === "object") {
       if (key.first === other.first && key.path === other.path) return 2;
-      return routeScore(key, other, useFallback) ?? eventScore(key, other, useFallback, a[1], neighbor);
+      return routeScore(key, other, useFallback) ?? eventScore(key, other, useFallback, a[1], alternative);
     }
   }
   return 1;
@@ -296,14 +302,13 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
           const shiftedLeft = left[endX - i], shiftedRight = right[endY - i];
           const cost = a.length * b.length + shiftedLeft.length * shiftedRight.length;
           const useFallback = emit && cost > similarityBudget;
-          // Look on the shorter side so an inserted call cannot supply its own evidence.
           const reference = removed <= added ? a : b;
-          const nearby = i < limit ? limit - i - 1 : 1;
-          const neighbor = limit < 2 || removed === added ? undefined : removed < added ? left[x + nearby] : right[y + nearby];
-          const original = statementScore(reference, removed <= added ? b : a, useFallback, neighbor);
+          const candidate = removed <= added ? b : a;
+          const alternative = removed <= added ? shiftedRight : shiftedLeft;
+          const original = statementScore(reference, candidate, useFallback, alternative);
           score += original;
           if (removed === added) continue;
-          const shifted = statementScore(reference, removed < added ? shiftedRight : shiftedLeft, useFallback, neighbor);
+          const shifted = statementScore(reference, alternative, useFallback, candidate);
           gain += (shifted || -1) - original;
           // Only break ties when emitting the chosen gaps. Bound word comparisons across the file.
           if (emit && !useFallback && original === shifted && original > 0 && original < 3) {
