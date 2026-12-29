@@ -64,6 +64,7 @@ const statement = /^(?:(?:await|const|let|var)\s+)?([\p{L}_$][\p{L}\p{N}_$.]*)(\
 const quotedKey = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*[,)]/;
 const bareKey = /^\s*(-?\d+(?:\.\d+)?|[\p{L}_$][\p{L}\p{N}_$.]*)\s*,/u;
 const inlineCallback = /(?:^|,)\s*(?:async\s*)?(?:\([^()]*\)|[\p{L}_$][\p{L}\p{N}_$]*)\s*=>\s*\{$/u;
+const identifier = /^[\p{L}_$][\p{L}\p{N}_$.]*$/u;
 const enumMember = /(?:^|\.)\p{Lu}[\p{L}\p{N}_$]*\.[^.]+$/u;
 const httpMethod = /^(?:GET|HEAD|POST|PUT|DELETE|CONNECT|OPTIONS|TRACE|PATCH)$/i;
 function registrationTail(text: string) {
@@ -120,7 +121,7 @@ function callKey(name: string, args: string): string | Registration | undefined 
 function lastHandler(handlers: string) {
   // For a nested call the last comma can belong to its arguments.
   const last = handlers.slice(handlers.lastIndexOf(",") + 1).trimStart();
-  return /^[\p{L}_$][\p{L}\p{N}_$.]*$/u.test(last) ? last : handlers;
+  return identifier.test(last) ? last : handlers;
 }
 // Callback parameters are useful for event registrations, but often identical across routes.
 function comparisonText(line: string) {
@@ -145,15 +146,16 @@ function routeScore(key: Registration, other: Registration, useFallback: boolean
   if (useFallback && !key.handler && !other.handler && (path.endsWith(next) || next.endsWith(path))) return 1.25;
   return sameHandler ? 1.25 : 1;
 }
-// Compare the two changing arguments when one candidate keeps the first
-// and the other keeps the second. Related identifiers often share a suffix
-// (openEvent / closeEvent) or a qualifier (Events.Open / Events.Close).
-function identifierFamily(value: string, alternate: string) {
-  const suffix = /[A-Z][a-z0-9]+$/.exec(value)?.[0];
-  if (suffix && alternate.endsWith(suffix)) return 2;
-  const dot = value.lastIndexOf(".");
-  if (dot < 1 || !alternate.startsWith(value.slice(0, dot + 1))) return 0;
-  return enumMember.test(value) ? 2 : 1;
+// A binding can link two argument positions (e.g. events.open and openHandler).
+// Compare whole words across positions, ignoring common qualifiers and suffixes
+// shared by both alternatives in the same position.
+function bindingWords(value: string) {
+  return value.replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1 $2").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+function sharesWord(value: string, binding: string, exclude = "") {
+  const words = new Set(bindingWords(value));
+  for (const word of bindingWords(exclude)) words.delete(word);
+  return bindingWords(binding).some(word => words.has(word));
 }
 function eventScore(key: Registration, other: Registration, useFallback: boolean, name: string, alternative: string) {
   const sameHandler = key.handler && key.handler === other.handler;
@@ -172,19 +174,24 @@ function eventScore(key: Registration, other: Registration, useFallback: boolean
   if (typeof rival !== "object" || rival.first !== key.first || !rival.path || rival.path === key.path) {
     return sameHandler ? 1.5 : 1.25;
   }
-  // Both candidates retain one argument. Prefer a quoted name over a callback,
-  // except for key/default pairs where the second string is a setting value.
+  // The rival keeps the first argument (score 1.5). Only a stronger
+  // match on the second argument should move the selection away from it.
   if (key.path.startsWith('"')) {
-    const isDefault = key.first.startsWith('"') && (/^"-?\d+(?:\.\d+)?"$/.test(key.path) ||
-      (sameHandler && rival.handler === key.handler && other.first.toLowerCase().endsWith(key.first.slice(1).toLowerCase())) ||
-      /(?:^|\.)(?:settings|preferences|config)\.register$/i.test(name));
-    return isDefault ? 1.25 : 1.75;
+    if (!key.first.startsWith('"')) return 1.75;
+    // Two strings may be a setting and its default. Look for a validator
+    // tied to the key, ignoring text inside inline callbacks or objects.
+    if (!key.handler || !identifier.test(key.handler) || sharesWord(key.path, key.handler)) return 1.75;
+    if (sameHandler && rival.handler === key.handler && sharesWord(key.first, key.handler)) return 1.25;
+    const validator = /^(?:validate|check)(?:$|[A-Z])/;
+    return validator.test(key.handler) && validator.test(rival.handler ?? "") ? 1.25 : 1.75;
   }
-  if (key.first.startsWith('"')) return 1.25;
-  const first = identifierFamily(key.first, other.first), second = identifierFamily(key.path, rival.path);
-  if (first !== second) return second > first ? 1.75 : 1.25;
-  // With no distinguishing name, keep a name/callback pair together.
-  return sameHandler && rival.handler !== key.handler && !key.handler?.startsWith("{") ? 1.75 : 1.25;
+  if (key.first.startsWith('"') || sharesWord(key.first, rival.path, other.first)) return 1.25;
+  // An explicit event name can appear in either slot. Otherwise keep a
+  // unique name/callback pair together and prefer the first key on ties.
+  const event = (value: string) => bindingWords(value).some(word => /^events?$/.test(word));
+  const first = event(key.first), second = event(key.path);
+  if (first !== second) return second ? 1.75 : 1.25;
+  return sameHandler && rival.handler !== key.handler ? 1.75 : 1.25;
 }
 function statementScore(left: string, right: string, useFallback: boolean, alternative: string) {
   if (left === right) return structural.test(left) ? 0 : 3;
