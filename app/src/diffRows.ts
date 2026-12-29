@@ -152,14 +152,16 @@ function bindingWords(value: string): string[] {
 // Apply the same evidence to either slot. Only distinct words can link
 // a key to a callback, but a shared event label can identify the key slot.
 function binding(value: string, alternate: string) {
-  const words = new Set(bindingWords(value));
+  const words = new Set(bindingWords(value)), alternatives = new Set(bindingWords(alternate));
   let event = false;
-  for (const word of bindingWords(alternate)) {
-    if (words.delete(word) && /^(?:event|topic|signal)s?$/.test(word)) event = true;
+  for (const word of alternatives) {
+    if (!words.delete(word)) continue;
+    alternatives.delete(word);
+    if (/^(?:event|topic|signal)s?$/.test(word)) event = true;
   }
   const dot = value.lastIndexOf(".");
   const qualified = dot > 0 && dot === alternate.lastIndexOf(".") && value.startsWith(alternate.slice(0, dot + 1));
-  return { words, event, qualified };
+  return { words, alternatives, event, qualified };
 }
 function eventScore(key: Registration, other: Registration, useFallback: boolean, name: string, alternative: string) {
   const sameHandler = key.handler && key.handler === other.handler;
@@ -185,38 +187,38 @@ function eventScore(key: Registration, other: Registration, useFallback: boolean
   // outweighs a reused value, even when the last argument is an expression.
   const keepsFirstPair = !!key.handler && key.handler === rival.handler;
   if (keepsFirstPair && !sameHandler) return 1.25;
-  if (key.path.startsWith('"')) {
-    // Keep a key when both validators name it, even across qualifications
-    // and renames. A handler named for the second string instead follows it.
-    if (key.handler && rival.handler && identifier.test(key.handler) && identifier.test(rival.handler)) {
-      const words = new Set(bindingWords(key.handler));
-      const next = keepsFirstPair ? words : new Set(bindingWords(rival.handler));
-      if (bindingWords(key.first).some(word => words.has(word) && next.has(word))) return 1.25;
-      if (bindingWords(key.path).some(word => words.has(word))) return 1.75;
-      const validator = /(?:^|\.)(?:validate|check)$/;
-      if (validator.test(key.handler) && validator.test(rival.handler)) return 1.25;
-      if (keepsFirstPair) {
-        const numeric = /^"-?\d+(?:\.\d+)?"$/;
-        // Related keys can share a prefix or suffix as well as a numeric default.
-        const specific = (a: string, b: string, value: string) =>
-          numeric.test(value) ? new Set(bindingWords(a)).size > 1 : binding(a, b).words.size > new Set(bindingWords(value)).size;
-        if (specific(key.first, other.first, key.path) && specific(other.first, key.first, rival.path)) return 1.25;
-      }
-    }
-    return 1.75;
-  }
   const first = binding(key.first, other.first);
-  const second = binding(rival.path, key.path);
-  for (const word of second.words) if (first.words.has(word)) return 1.25;
-  // Keep an event paired with its own handler before using naming hints.
-  if (sameHandler && !keepsFirstPair && key.handler && identifier.test(key.handler)) {
-    const handler = new Set(bindingWords(key.handler));
-    for (const word of binding(key.path, rival.path).words) if (handler.has(word)) return 1.75;
+  const second = binding(key.path, rival.path);
+  if (key.path.startsWith('"')) {
+    // Compare the handler names without their namespaces. A shared default
+    // (including a numeric string) only suggests a setting with key evidence.
+    if (!key.handler || !rival.handler || !identifier.test(key.handler) || !identifier.test(rival.handler)) return 1.75;
+    const handler = key.handler.slice(key.handler.lastIndexOf(".") + 1);
+    const next = rival.handler.slice(rival.handler.lastIndexOf(".") + 1);
+    const words = new Set(bindingWords(handler));
+    for (const word of second.words) if (words.has(word)) return 1.75;
+    const nextWords = handler === next ? words : new Set(bindingWords(next));
+    if (bindingWords(key.first).some(word => words.has(word) && nextWords.has(word))) return 1.25;
+    const validator = /^(?:validate|check)((?:\p{Lu}.*)?)$/u;
+    const subject = validator.exec(handler)?.[1];
+    if (subject !== undefined && subject === validator.exec(next)?.[1]) return 1.25;
+    return keepsFirstPair && first.words.size > new Set(bindingWords(key.path)).size &&
+      first.alternatives.size > new Set(bindingWords(rival.path)).size ? 1.25 : 1.75;
   }
-  if (first.event || second.event) return first.event ? 1.25 : 1.75;
-  if (key.first.startsWith('"')) return 1.25;
+  // A callback suffix or its options cannot overrule an explicit event key.
+  const quoted = key.first.startsWith('"');
+  const keepsSecondPair = sameHandler && !keepsFirstPair;
+  if (first.event) return 1.25;
+  for (const word of second.alternatives) if (first.words.has(word)) return 1.25;
+  if (second.event && (!quoted || second.qualified || keepsSecondPair)) return 1.75;
+  if (keepsSecondPair && key.handler && identifier.test(key.handler)) {
+    // handleUpload names the event, while logOptions describes the options.
+    const subject = bindingWords(key.handler).pop();
+    if (subject && second.words.has(subject)) return 1.75;
+  }
+  if (quoted) return 1.25;
   if (first.qualified !== second.qualified) return first.qualified ? 1.25 : 1.75;
-  return sameHandler && !keepsFirstPair ? 1.75 : 1.25;
+  return keepsSecondPair ? 1.75 : 1.25;
 }
 function statementScore(left: string, right: string, useFallback: boolean, alternative: string) {
   if (left === right) return structural.test(left) ? 0 : 3;
