@@ -218,9 +218,12 @@ test("registration identity survives neighboring insertions in either order with
     ['"ready", log, options', '"ready", audit, options', '"closed", log, options'],
     ['"ready", logEvent, options', '"ready", auditEvent, options', '"closed", logEvent, options'],
     ['"ready", log, logOptions', '"ready", audit, auditOptions', '"closed", log, logOptions'],
+    ['"ready", log, logOpts', '"ready", audit, auditOpts', '"closed", log, logOpts'],
     ['"ready", handlers.log, logOptions', '"ready", handlers.audit, auditOptions', '"closed", handlers.log, logOptions'],
     ["Events.Open, log, options", "Events.Open, audit, auditOptions", "Events.Close, log, options"],
     ["Events.Open, log, logOptions", "Events.Open, audit, auditOptions", "Events.Close, log, logOptions"],
+    ["Events.Open, log, logConfig", "Events.Open, audit, auditConfig", "Events.Close, log, logConfig"],
+    ["Events.Open, log, logOptionsV2", "Events.Open, audit, auditOptionsV2", "Events.Close, log, logOptionsV2"],
     ["Events.Open, log, options", "Events.Open, metrics.recordMetrics, debugOptions", "Events.Close, log, options"],
     ["Events.Open, log, options", "Events.Open, metrics.recordCount, debugOptions", "Events.Close, log, options"],
     ["topics.open, log, options", "topics.open, metrics.recordMetrics, debugOptions", "topics.close, log, options"],
@@ -254,11 +257,14 @@ test("registration identity survives neighboring insertions in either order with
     ['"locale", "en", isLocale', '"locale", "fr", isLocale', '"language", "en", isLocale', "prefs"],
     ['"mode", "dark", validate', '"mode", "light", check', '"theme", "dark", validate', "prefs"],
     ['"mode", "dark", validate', '"mode", "light", check', '"theme", "dark", validate', "settings"],
+    ['"mode", "dark", validate', '"mode", "light", validate', '"theme", "dark", validate', "settings"],
+    ['"mode", "dark", validateString', '"mode", "light", checkString', '"theme", "dark", validateString', "settings"],
     ['"mode", "dark", validators.validate', '"mode", "light", validators.check', '"theme", "dark", validators.validate', "settings"],
     ['"theme", "dark", validateTheme', '"theme", "light", checkTheme', '"defaultTheme", "dark", validateTheme', "settings"],
     ['"public", "404", showNotFound', '"private", "404", showNotFound', '"public", "500", showError', "errors"],
     ['"public", "404", report', '"private", "404", report', '"public", "500", report', "errors"],
     ['"team-admin", "404", report', '"team-member", "404", report', '"team-admin", "500", report', "errors"],
+    ['"teamAdmin", "404", report', '"teamMember", "404", report', '"teamAdmin", "500", report', "errors"],
     ['"locale", "en", isLocale', '"locale", "fr", isLocale', '"language", "en", isLanguage', "settings"],
     ['"locale", "en", isLocale', '"locale", "fr", isLocale', '"language", "en", isLanguage', "prefs"],
     ['"locale", "en", v => locales.has(v)', '"locale", "fr", v => locales.has(v)', '"language", "en", v => languages.has(v)', "settings"],
@@ -269,6 +275,8 @@ test("registration identity survives neighboring insertions in either order with
     ['"public", "upload", canAccess', '"private", "upload", canAccess', '"public", "health", canReport'],
     ['"pageSize", "10", validateNumber', '"pageSize", "20", validateNumber', '"retryLimit", "10", validateNumber'],
     ['"minSize", "10", validateNumber', '"minSize", "20", validateNumber', '"maxSize", "10", validateNumber'],
+    ['"min-size", "10", validateNumber', '"min-size", "20", validateNumber', '"max-size", "10", validateNumber'],
+    ['"min-size", "10", parseInt', '"min-size", "20", parseInt', '"max-size", "10", parseInt', "settings"],
     ['"cacheSize", "10", validateNumber', '"cacheSize", "20", validateNumber', '"cacheLimit", "10", validateNumber'],
     ...["parseInt", "Number"].map(parser => [
       `"minSize", "10", ${parser}`, `"minSize", "20", ${parser}`, `"maxSize", "10", ${parser}`, "settings",
@@ -306,8 +314,9 @@ test("registration identity survives neighboring insertions in either order with
     ['"team", Events.Upload, save', '"project", Events.Upload, save', '"team", Events.Health, ping'],
     ['"team", events.upload, handleUpload', '"project", events.upload, handleUpload', '"team", events.health, handleHealth'],
     ['"team", stream.upload, handleUpload', '"project", stream.upload, handleUpload', '"team", stream.health, handleHealth'],
+    ['"team", stream.options, handleOptions', '"project", stream.options, handleOptions', '"team", stream.health, handleHealth'],
     ...[["team", "project"], ["event-admin", "event-member"], ["topic-admin", "topic-member"]].flatMap(([scope, moved]) =>
-      [["handleUpload", "handleHealth"], ["uploadHandler", "healthHandler"], ["handleUploadV2", "handleHealthV2"]]
+      [["handleUpload", "handleHealth"], ["uploadHandler", "healthHandler"], ["uploadListener", "healthListener"], ["handleUploadV2", "handleHealthV2"]]
         .map(([upload, health]) => [
           `"${scope}", stream.upload, ${upload}`, `"${moved}", stream.upload, ${upload}`, `"${scope}", stream.health, ${health}`,
         ])),
