@@ -149,15 +149,18 @@ function routeScore(key: Registration, other: Registration, useFallback: boolean
 function bindingWords(value: string): string[] {
   return value.replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1 $2").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
-// Exclude words common to both names in the same position.
-function distinctWords(value: string[], alternate: string) {
-  const words = new Set(value);
-  for (const word of bindingWords(alternate)) words.delete(word);
-  return words;
-}
-function sameQualifier(a: string, b: string) {
-  const dot = a.lastIndexOf(".");
-  return dot > 0 && dot === b.lastIndexOf(".") && a.startsWith(b.slice(0, dot + 1));
+// Apply the same evidence to either slot. Only distinct words can link
+// a key to a callback, but a shared event label can identify the key slot.
+function binding(value: string, alternate: string) {
+  const words = new Set(bindingWords(value));
+  let event = false;
+  for (const word of bindingWords(alternate)) {
+    if (words.delete(word) && /^events?$/.test(word)) event = true;
+  }
+  const dot = value.lastIndexOf(".");
+  const qualified = dot > 0 && dot === alternate.lastIndexOf(".") && value.startsWith(alternate.slice(0, dot + 1));
+  if (value.startsWith('"') || (qualified && enumMember.test(value))) return { words, strength: 3 };
+  return { words, strength: event ? 2 : qualified ? 1 : 0 };
 }
 function eventScore(key: Registration, other: Registration, useFallback: boolean, name: string, alternative: string) {
   const sameHandler = key.handler && key.handler === other.handler;
@@ -184,30 +187,24 @@ function eventScore(key: Registration, other: Registration, useFallback: boolean
   const keepsFirstPair = !!key.handler && key.handler === rival.handler;
   if (keepsFirstPair && !sameHandler) return 1.25;
   if (key.path.startsWith('"')) {
-    // Two strings can be either scope/name or key/default. A shared
-    // callback may name the key, or both keys may be more specific than
-    // their values. Use the receiver only for otherwise ambiguous calls.
+    // A key/default pair can have a validator tied to the key or a
+    // generic validator. Otherwise keep the quoted name across scopes.
+    const validator = /^(?:validate|check)$/;
+    if (validator.test(key.handler ?? "") && validator.test(rival.handler ?? "")) return 1.25;
     if (keepsFirstPair && key.handler && identifier.test(key.handler)) {
       const words = new Set(bindingWords(key.handler));
-      const keys = bindingWords(key.first);
-      if (keys.some(word => words.has(word))) return 1.25;
-      if (keys.length > bindingWords(key.path).length &&
-          bindingWords(other.first).length > bindingWords(rival.path).length) return 1.25;
+      if (bindingWords(key.first).some(word => words.has(word))) return 1.25;
+      // Shared scope prefixes do not make the keys more specific than the values.
+      if (binding(key.first, other.first).words.size > new Set(bindingWords(key.path)).size &&
+          binding(other.first, key.first).words.size > new Set(bindingWords(rival.path)).size) return 1.25;
     }
-    const receiver = name.split(".").slice(-2, -1)[0];
-    return receiver && bindingWords(receiver).includes("settings") ? 1.25 : 1.75;
+    return 1.75;
   }
-  const firstQualified = sameQualifier(key.first, other.first);
-  const secondQualified = sameQualifier(key.path, rival.path);
-  const names = bindingWords(key.first), alternatives = bindingWords(rival.path);
-  const first = distinctWords(names, other.first);
-  const replacement = distinctWords(alternatives, key.path);
-  for (const word of replacement) if (first.has(word)) return 1.25;
-  if (secondQualified && !firstQualified) return 1.75;
-  if (key.first.startsWith('"')) return 1.25;
-  if (firstQualified && !secondQualified && replacement.size === alternatives.length) return 1.25;
-  if (sameHandler && !keepsFirstPair) return 1.75;
-  return names.some(word => /^scopes?$/.test(word) && !first.has(word)) ? 1.75 : 1.25;
+  const first = binding(key.first, other.first);
+  const second = binding(rival.path, key.path);
+  for (const word of second.words) if (first.words.has(word)) return 1.25;
+  if (first.strength !== second.strength) return first.strength > second.strength ? 1.25 : 1.75;
+  return sameHandler && !keepsFirstPair ? 1.75 : 1.25;
 }
 function statementScore(left: string, right: string, useFallback: boolean, alternative: string) {
   if (left === right) return structural.test(left) ? 0 : 3;
