@@ -146,7 +146,7 @@ function routeScore(key: Registration, other: Registration, useFallback: boolean
   if (useFallback && !key.handler && !other.handler && (path.endsWith(next) || next.endsWith(path))) return 1.25;
   return sameHandler ? 1.25 : 1;
 }
-function bindingWords(value: string) {
+function bindingWords(value: string): string[] {
   return value.replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1 $2").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 // Exclude words common to both names in the same position.
