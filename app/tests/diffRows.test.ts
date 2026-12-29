@@ -263,10 +263,17 @@ test("registration identity survives neighboring insertions in either order with
     ['"locale", "en", isLocale', '"locale", "fr", isLocale', '"language", "en", isLanguage', "prefs"],
     ['"locale", "en", v => locales.has(v)', '"locale", "fr", v => locales.has(v)', '"language", "en", v => languages.has(v)', "settings"],
     ['"public", "upload", checkAccess', '"private", "upload", checkAccess', '"public", "health", checkStatus'],
+    ...["checkAccess", "canAccess", "validateAccess"].map(callback => [
+      `"team", "upload", ${callback}`, `"project", "upload", ${callback}`, `"team", "health", ${callback}`,
+    ]),
     ['"public", "upload", canAccess', '"private", "upload", canAccess', '"public", "health", canReport'],
     ['"pageSize", "10", validateNumber', '"pageSize", "20", validateNumber', '"retryLimit", "10", validateNumber'],
     ['"minSize", "10", validateNumber', '"minSize", "20", validateNumber', '"maxSize", "10", validateNumber'],
     ['"cacheSize", "10", validateNumber', '"cacheSize", "20", validateNumber', '"cacheLimit", "10", validateNumber'],
+    ...["parseInt", "Number"].map(parser => [
+      `"minSize", "10", ${parser}`, `"minSize", "20", ${parser}`, `"maxSize", "10", ${parser}`, "settings",
+    ]),
+    ['"minScale", "1.5", parseFloat', '"minScale", "2.5", parseFloat', '"maxScale", "1.5", parseFloat'],
     ['"locale", "en", validateLocale', '"locale", "fr", validateLocale', '"fallbackLocale", "en", validateLocale', "preferences"],
     ['"locale", "en", isLocale', '"locale", "fr", isLocale', '"fallbackLocale", "en", isLocale', "preferences"],
     ["scope, Events.Open, onOpen", "newScope, Events.Open, onOpen", "scope, Events.Close, onClose"],
@@ -299,6 +306,11 @@ test("registration identity survives neighboring insertions in either order with
     ['"team", Events.Upload, save', '"project", Events.Upload, save', '"team", Events.Health, ping'],
     ['"team", events.upload, handleUpload', '"project", events.upload, handleUpload', '"team", events.health, handleHealth'],
     ['"team", stream.upload, handleUpload', '"project", stream.upload, handleUpload', '"team", stream.health, handleHealth'],
+    ...[["team", "project"], ["event-admin", "event-member"], ["topic-admin", "topic-member"]].flatMap(([scope, moved]) =>
+      [["handleUpload", "handleHealth"], ["uploadHandler", "healthHandler"], ["handleUploadV2", "handleHealthV2"]]
+        .map(([upload, health]) => [
+          `"${scope}", stream.upload, ${upload}`, `"${moved}", stream.upload, ${upload}`, `"${scope}", stream.health, ${health}`,
+        ])),
     ['"team", uploadEvent, save', '"project", uploadEvent, save', '"team", healthEvent, ping'],
     ['"team", upload, handleUpload', '"project", upload, handleUpload', '"team", health, handleHealth'],
     ['"team", events.upload, save', '"project", events.upload, save', '"team", events.health, ping'],
