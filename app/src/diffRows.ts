@@ -146,16 +146,18 @@ function routeScore(key: Registration, other: Registration, useFallback: boolean
   if (useFallback && !key.handler && !other.handler && (path.endsWith(next) || next.endsWith(path))) return 1.25;
   return sameHandler ? 1.25 : 1;
 }
-// A binding can link two argument positions (e.g. events.open and openHandler).
-// Compare whole words across positions, ignoring common qualifiers and suffixes
-// shared by both alternatives in the same position.
 function bindingWords(value: string) {
   return value.replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1 $2").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
-function sharesWord(value: string, binding: string, exclude = "") {
-  const words = new Set(bindingWords(value));
-  for (const word of bindingWords(exclude)) words.delete(word);
-  return bindingWords(binding).some(word => words.has(word));
+// Exclude words common to both names in the same position.
+function distinctWords(value: string[], alternate: string) {
+  const words = new Set(value);
+  for (const word of bindingWords(alternate)) words.delete(word);
+  return words;
+}
+function sameQualifier(a: string, b: string) {
+  const dot = a.lastIndexOf(".");
+  return dot > 0 && dot === b.lastIndexOf(".") && a.startsWith(b.slice(0, dot + 1));
 }
 function eventScore(key: Registration, other: Registration, useFallback: boolean, name: string, alternative: string) {
   const sameHandler = key.handler && key.handler === other.handler;
@@ -169,29 +171,43 @@ function eventScore(key: Registration, other: Registration, useFallback: boolean
   if (!key.path || key.path !== other.path) {
     return useFallback && !key.path && !other.path && sameHandler ? 1.25 : 1;
   }
+  // A quoted name after a variable scope survives changes to both the
+  // scope and callback, including when the other call has only two arguments.
+  if (key.path.startsWith('"') && !key.first.startsWith('"')) return 1.75;
   const call = statement.exec(alternative);
   const rival = call && call[1] === name && call[2] === "(" ? callKey(name, alternative.slice(call[0].length)) : undefined;
   if (typeof rival !== "object" || rival.first !== key.first || !rival.path || rival.path === key.path) {
     return sameHandler ? 1.5 : 1.25;
   }
-  // The rival keeps the first argument (score 1.5). Only a stronger
-  // match on the second argument should move the selection away from it.
+  // The rival keeps the first argument (1.5). An intact first/last pair
+  // outweighs a reused value, even when the last argument is an expression.
+  const keepsFirstPair = !!key.handler && key.handler === rival.handler;
+  if (keepsFirstPair && !sameHandler) return 1.25;
   if (key.path.startsWith('"')) {
-    if (!key.first.startsWith('"')) return 1.75;
-    // Two strings may be a setting and its default. Look for a validator
-    // tied to the key, ignoring text inside inline callbacks or objects.
-    if (!key.handler || !identifier.test(key.handler) || sharesWord(key.path, key.handler)) return 1.75;
-    if (sameHandler && rival.handler === key.handler && sharesWord(key.first, key.handler)) return 1.25;
-    const validator = /^(?:validate|check)(?:$|[A-Z])/;
-    return validator.test(key.handler) && validator.test(rival.handler ?? "") ? 1.25 : 1.75;
+    // Two strings can be either scope/name or key/default. A shared
+    // callback may name the key, or both keys may be more specific than
+    // their values. Use the receiver only for otherwise ambiguous calls.
+    if (keepsFirstPair && key.handler && identifier.test(key.handler)) {
+      const words = new Set(bindingWords(key.handler));
+      const keys = bindingWords(key.first);
+      if (keys.some(word => words.has(word))) return 1.25;
+      if (keys.length > bindingWords(key.path).length &&
+          bindingWords(other.first).length > bindingWords(rival.path).length) return 1.25;
+    }
+    const receiver = name.split(".").slice(-2, -1)[0];
+    return receiver && bindingWords(receiver).includes("settings") ? 1.25 : 1.75;
   }
-  if (key.first.startsWith('"') || sharesWord(key.first, rival.path, other.first)) return 1.25;
-  // An explicit event name can appear in either slot. Otherwise keep a
-  // unique name/callback pair together and prefer the first key on ties.
-  const event = (value: string) => bindingWords(value).some(word => /^events?$/.test(word));
-  const first = event(key.first), second = event(key.path);
-  if (first !== second) return second ? 1.75 : 1.25;
-  return sameHandler && rival.handler !== key.handler ? 1.75 : 1.25;
+  const firstQualified = sameQualifier(key.first, other.first);
+  const secondQualified = sameQualifier(key.path, rival.path);
+  const names = bindingWords(key.first), alternatives = bindingWords(rival.path);
+  const first = distinctWords(names, other.first);
+  const replacement = distinctWords(alternatives, key.path);
+  for (const word of replacement) if (first.has(word)) return 1.25;
+  if (secondQualified && !firstQualified) return 1.75;
+  if (key.first.startsWith('"')) return 1.25;
+  if (firstQualified && !secondQualified && replacement.size === alternatives.length) return 1.25;
+  if (sameHandler && !keepsFirstPair) return 1.75;
+  return names.some(word => /^scopes?$/.test(word) && !first.has(word)) ? 1.75 : 1.25;
 }
 function statementScore(left: string, right: string, useFallback: boolean, alternative: string) {
   if (left === right) return structural.test(left) ? 0 : 3;
