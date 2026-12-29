@@ -155,12 +155,11 @@ function binding(value: string, alternate: string) {
   const words = new Set(bindingWords(value));
   let event = false;
   for (const word of bindingWords(alternate)) {
-    if (words.delete(word) && /^events?$/.test(word)) event = true;
+    if (words.delete(word) && /^(?:event|topic|signal)s?$/.test(word)) event = true;
   }
   const dot = value.lastIndexOf(".");
   const qualified = dot > 0 && dot === alternate.lastIndexOf(".") && value.startsWith(alternate.slice(0, dot + 1));
-  if (value.startsWith('"') || (qualified && enumMember.test(value))) return { words, strength: 3 };
-  return { words, strength: event ? 2 : qualified ? 1 : 0 };
+  return { words, event, qualified };
 }
 function eventScore(key: Registration, other: Registration, useFallback: boolean, name: string, alternative: string) {
   const sameHandler = key.handler && key.handler === other.handler;
@@ -187,23 +186,36 @@ function eventScore(key: Registration, other: Registration, useFallback: boolean
   const keepsFirstPair = !!key.handler && key.handler === rival.handler;
   if (keepsFirstPair && !sameHandler) return 1.25;
   if (key.path.startsWith('"')) {
-    // A key/default pair can have a validator tied to the key or a
-    // generic validator. Otherwise keep the quoted name across scopes.
-    const validator = /^(?:validate|check)$/;
-    if (validator.test(key.handler ?? "") && validator.test(rival.handler ?? "")) return 1.25;
-    if (keepsFirstPair && key.handler && identifier.test(key.handler)) {
+    // Keep a key when both validators name it, even across qualifications
+    // and renames. A handler named for the second string instead follows it.
+    if (key.handler && rival.handler && identifier.test(key.handler) && identifier.test(rival.handler)) {
       const words = new Set(bindingWords(key.handler));
-      if (bindingWords(key.first).some(word => words.has(word))) return 1.25;
-      // Shared scope prefixes do not make the keys more specific than the values.
-      if (binding(key.first, other.first).words.size > new Set(bindingWords(key.path)).size &&
-          binding(other.first, key.first).words.size > new Set(bindingWords(rival.path)).size) return 1.25;
+      const next = keepsFirstPair ? words : new Set(bindingWords(rival.handler));
+      if (bindingWords(key.first).some(word => words.has(word) && next.has(word))) return 1.25;
+      if (bindingWords(key.path).some(word => words.has(word))) return 1.75;
+      const validator = /(?:^|\.)(?:validate|check)$/;
+      if (validator.test(key.handler) && validator.test(rival.handler)) return 1.25;
+      if (keepsFirstPair) {
+        const numeric = /^"-?\d+(?:\.\d+)?"$/;
+        // Related keys can share a prefix or suffix as well as a numeric default.
+        const specific = (a: string, b: string, value: string) =>
+          numeric.test(value) ? new Set(bindingWords(a)).size > 1 : binding(a, b).words.size > new Set(bindingWords(value)).size;
+        if (specific(key.first, other.first, key.path) && specific(other.first, key.first, rival.path)) return 1.25;
+      }
     }
     return 1.75;
   }
   const first = binding(key.first, other.first);
   const second = binding(rival.path, key.path);
   for (const word of second.words) if (first.words.has(word)) return 1.25;
-  if (first.strength !== second.strength) return first.strength > second.strength ? 1.25 : 1.75;
+  // Keep an event paired with its own handler before using naming hints.
+  if (sameHandler && !keepsFirstPair && key.handler && identifier.test(key.handler)) {
+    const handler = new Set(bindingWords(key.handler));
+    for (const word of binding(key.path, rival.path).words) if (handler.has(word)) return 1.75;
+  }
+  if (first.event || second.event) return first.event ? 1.25 : 1.75;
+  if (key.first.startsWith('"')) return 1.25;
+  if (first.qualified !== second.qualified) return first.qualified ? 1.25 : 1.75;
   return sameHandler && !keepsFirstPair ? 1.75 : 1.25;
 }
 function statementScore(left: string, right: string, useFallback: boolean, alternative: string) {
