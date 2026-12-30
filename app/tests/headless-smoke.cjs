@@ -623,8 +623,8 @@ async function exerciseWorktreeRemoval(page) {
   await openRepo(page, folder); await clickWorktree(page, linked);
   await page.waitForSelector(".worktree-tab.active .worktree-merged");
   fs.writeFileSync(path.join(linked, "base.txt"), "staged change awaiting commit\n");
-  git(linked, "add", "base.txt");
   await page.waitForFunction(() => !document.querySelector(".worktree-tab.active .worktree-merged"));
+  git(linked, "add", "base.txt");
   git(linked, "restore", "--staged", "base.txt"); git(linked, "restore", "base.txt");
   await page.waitForSelector(".worktree-tab.active .worktree-merged");
   const requestRemoval = async () => {
@@ -639,6 +639,7 @@ async function exerciseWorktreeRemoval(page) {
   await requestRemoval(); await page.keyboard.press("Escape");
   assert.equal(count(), initial); assert.ok(fs.existsSync(linked));
   const untracked = path.join(linked, "keep.txt"); fs.writeFileSync(untracked, "Do not delete\n");
+  await page.waitForFunction(() => !document.querySelector(".worktree-tab.active .worktree-merged"));
   await requestRemoval(); await submitActionDialog(page);
   await page.waitForFunction(() => document.body.textContent.includes("contains modified or untracked files"));
   assert.equal(count(), initial + 1); assert.equal(fs.readFileSync(untracked, "utf8"), "Do not delete\n");

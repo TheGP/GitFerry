@@ -85,7 +85,11 @@ fn snapshots_identify_linked_worktrees_and_keep_same_name_clones_separate() {
         assert_eq!(topic.name, "linked with spaces é");
         assert_eq!(topic.branch, "topic");
         assert_eq!(topic.worktrees.len(), 2);
-        assert!(topic.worktrees.iter().any(|entry| entry.path == topic.path && entry.branch == "topic"));
+        for snapshot in [&main, &topic] {
+            let tree = snapshot.worktrees.iter().find(|entry| entry.path == topic.path).unwrap();
+            assert_eq!(tree.branch, "topic");
+            assert!(tree.merged_into.is_none(), "Unstaged edits hide the badge even at the base commit");
+        }
         assert_eq!(topic.status.len(), 1);
         assert!(main.status.is_empty());
     }
@@ -134,12 +138,16 @@ fn worktree_merge_badges_use_ancestry_and_prefer_fetched_base() {
         assert!(snap.worktrees.iter().all(|tree| tree.merged_into.is_none()));
     }
     git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    std::fs::write(topic.join("uncommitted.txt"), "Not part of the merged commits\n").unwrap();
     for backend in [ReadBackend::Git, ReadBackend::Gix] {
         let snap = snapshot_with(dir.to_str().unwrap(), 0, 1, backend).unwrap();
         assert_eq!(snap.worktrees.iter().find(|tree| tree.branch == "topic").unwrap().merged_into.as_deref(), Some("origin/main"));
         assert_eq!(snap.worktrees.iter().find(|tree| tree.branch == "Detached HEAD").unwrap().merged_into.as_deref(), Some("origin/main"));
         assert!(snap.worktrees.iter().filter(|tree| tree.branch == "main" || tree.branch == "pending").all(|tree| tree.merged_into.is_none()));
+    }
+    std::fs::write(topic.join("uncommitted.txt"), "Not part of the merged commits\n").unwrap();
+    for backend in [ReadBackend::Git, ReadBackend::Gix] {
+        let snap = snapshot_with(dir.to_str().unwrap(), 0, 1, backend).unwrap();
+        assert!(snap.worktrees.iter().find(|tree| tree.branch == "topic").unwrap().merged_into.is_none(), "Untracked files hide the badge");
     }
     git(&topic, &["add", "uncommitted.txt"]);
     for backend in [ReadBackend::Git, ReadBackend::Gix] {
@@ -148,15 +156,17 @@ fn worktree_merge_badges_use_ancestry_and_prefer_fetched_base() {
         assert!(snap.worktrees.iter().find(|tree| tree.branch == "Detached HEAD").unwrap().merged_into.is_some(), "Equal HEADs must not share index status");
     }
     git(&topic, &["reset", "--mixed", "HEAD"]);
+    std::fs::remove_file(topic.join("uncommitted.txt")).unwrap();
     for backend in [ReadBackend::Git, ReadBackend::Gix] {
         let snap = snapshot_with(dir.to_str().unwrap(), 0, 1, backend).unwrap();
-        assert_eq!(snap.worktrees.iter().find(|tree| tree.branch == "topic").unwrap().merged_into.as_deref(), Some("origin/main"), "Unstaging restores the badge");
+        assert_eq!(snap.worktrees.iter().find(|tree| tree.branch == "topic").unwrap().merged_into.as_deref(), Some("origin/main"), "A clean checkout restores the badge");
     }
     std::fs::write(detached.join("staged.txt"), "Detached staged change\n").unwrap();
     git(&detached, &["add", "staged.txt"]);
     assert!(snapshot_with(dir.to_str().unwrap(), 0, 1, ReadBackend::Git).unwrap().worktrees.iter()
         .find(|tree| tree.branch == "Detached HEAD").unwrap().merged_into.is_none());
     git(&detached, &["reset", "--mixed", "HEAD"]);
+    std::fs::remove_file(detached.join("staged.txt")).unwrap();
     git(&topic, &["commit", "-qm", "More work", "--allow-empty"]);
     let snap = snapshot_with(dir.to_str().unwrap(), 0, 1, ReadBackend::Git).unwrap();
     assert!(snap.worktrees.iter().find(|tree| tree.branch == "topic").unwrap().merged_into.is_none());

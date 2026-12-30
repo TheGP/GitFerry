@@ -1145,9 +1145,11 @@ fn mark_merged_worktrees(root: &Path, refs: &[RefEntry], worktrees: &mut [Worktr
                 git(root, &["merge-base", "--is-ancestor", head, &base.target]).is_ok());
             if *included { contained.insert(head.clone()); }
         }
-        // Inspect each checkout's own index, including unopened worktrees. A merged HEAD
-        // does not mean staged work has been incorporated into the base branch.
-        if contained.contains(head) && git(Path::new(&tree.path), &["diff", "--cached", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"]).is_ok() {
+        // Check each checkout separately, even when two worktrees share a HEAD.
+        // Collapse untracked directories since we only need to know whether Git reports any changes.
+        if contained.contains(head) && git(Path::new(&tree.path), &[
+            "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=none",
+        ]).is_ok_and(|output| output.stdout.is_empty()) {
             tree.merged_into = Some(base.name.clone());
         }
     }

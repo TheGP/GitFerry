@@ -408,7 +408,7 @@ async function main() {
   await page.waitForFunction(() => document.querySelectorAll(".worktree-tab").length === 3);
   assert.equal(await page.$$eval(".worktree-merged", badges => badges.length), 1);
   assert.equal(await page.$eval(".worktree-tab.active .worktree-merged", badge => badge.getAttribute("aria-label")), "Commits included in origin/main");
-  assert.match(await page.$eval(".worktree-merged", badge => badge.title), /last fetched.*Uncommitted edits/);
+  assert.match(await page.$eval(".worktree-merged", badge => badge.title), /last fetched.*Working tree is clean/);
   topicStatus = [{ path: "staged.txt", index: "A", worktree: " " }];
   await page.keyboard.down("Control"); await page.keyboard.press("r"); await page.keyboard.up("Control");
   await page.waitForFunction(() => document.querySelectorAll(".worktree-merged").length === 0);
