@@ -40,6 +40,7 @@ pub fn handle(request: Request) -> Response {
             offset,
             limit,
         } => snapshot(&path, offset, limit).map(Response::Snapshot),
+        Request::SuggestWorktreePath { path, branch } => suggest_worktree_path(&path, &branch).map(Response::WorktreePath),
         Request::State { path } => state(&path).map(Response::State),
         Request::Watch { path, timeout_ms } => watch(&path, timeout_ms).map(Response::Changed),
         Request::RebasePlan { path, onto } => rebase_plan(&path, &onto).map(Response::RebasePlan),
@@ -940,12 +941,20 @@ pub fn snapshot(path: &str, offset: usize, limit: usize) -> Result<RepoSnapshot,
     snapshot_with(path, offset, limit, read_backend())
 }
 
+pub fn restore_snapshot(path: &str, offset: usize, limit: usize) -> Result<RepoSnapshot, String> {
+    load_snapshot(path, offset, limit, read_backend(), true)
+}
+
 pub fn snapshot_with(
     path: &str,
     offset: usize,
     limit: usize,
     backend: ReadBackend,
 ) -> Result<RepoSnapshot, String> {
+    load_snapshot(path, offset, limit, backend, false)
+}
+
+fn load_snapshot(path: &str, offset: usize, limit: usize, backend: ReadBackend, restoring: bool) -> Result<RepoSnapshot, String> {
     let root = repo_root(path)?;
     let mut snapshot = with_backend(
         backend,
@@ -954,7 +963,7 @@ pub fn snapshot_with(
     )?;
     snapshot.common_git_dir = display_path(&common_git_dir(&root)?);
     snapshot.worktrees = linked_worktrees(&root)?;
-    mark_merged_worktrees(&root, &snapshot.common_git_dir, &snapshot.refs, &mut snapshot.worktrees);
+    mark_merged_worktrees(&root, &snapshot.common_git_dir, &snapshot.refs, &mut snapshot.worktrees, restoring);
     snapshot.repository_name = snapshot
         .worktrees
         .first()
@@ -1062,6 +1071,30 @@ fn remove_worktree(root: &Path, path: &str, expected_head: Option<&str>, branch:
     })
 }
 
+pub fn suggest_worktree_path(path: &str, branch: &str) -> Result<String, String> {
+    let root = repo_root(path)?;
+    validate_branch(&root, branch)?;
+    let trees = linked_worktrees(&root)?;
+    let primary = trees.first().ok_or("Cannot find the primary worktree")?;
+    let base = format!("{}-{}", primary.path, branch.replace('/', "-"));
+    let key = |path: &str| if cfg!(windows) { path.replace('\\', "/").to_lowercase() } else { path.to_owned() };
+    let registered: HashSet<_> = trees.iter().map(|tree| key(&tree.path)).collect();
+    let mut candidate = base.clone();
+    let mut suffix = 2;
+    loop {
+        if !registered.contains(&key(&candidate)) {
+            // A dangling symlink still occupies its name.
+            match std::fs::symlink_metadata(&candidate) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+                Err(error) => return Err(format!("Cannot check {candidate}: {error}")),
+                Ok(_) => {}
+            }
+        }
+        candidate = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+}
+
 fn linked_worktrees(root: &Path) -> Result<Vec<WorktreeEntry>, String> {
     // NUL separators preserve spaces, newlines and non-ASCII paths without Git's quoting rules.
     let (output, separator) = match git(root, &["worktree", "list", "--porcelain", "-z"]) {
@@ -1121,11 +1154,12 @@ fn parse_worktrees(output: &str, separator: char) -> Result<Vec<WorktreeEntry>, 
     Ok(entries)
 }
 
-// Restoring many tabs for one repository starts overlapping snapshots. Share only a
-// running scan: a subsequent refresh must see edits even when no Git ref moved.
+// Only startup snapshots can share a running scan. A refresh after an edit or
+// discard needs fresh status even if another scan is still checking sibling trees.
 type BadgeScan = OnceLock<HashMap<String, String>>;
 
-fn badge_scan(common_dir: &str, base: &str) -> Arc<BadgeScan> {
+fn badge_scan(common_dir: &str, base: &str, restoring: bool) -> Arc<BadgeScan> {
+    if !restoring { return Arc::default(); }
     static SCANS: OnceLock<Mutex<HashMap<(String, String), Weak<BadgeScan>>>> = OnceLock::new();
     let mut scans = SCANS.get_or_init(Mutex::default).lock().unwrap();
     scans.retain(|_, scan| scan.strong_count() > 0);
@@ -1138,7 +1172,7 @@ fn badge_scan(common_dir: &str, base: &str) -> Arc<BadgeScan> {
     scan
 }
 
-fn mark_merged_worktrees(root: &Path, common_dir: &str, refs: &[RefEntry], worktrees: &mut [WorktreeEntry]) {
+fn mark_merged_worktrees(root: &Path, common_dir: &str, refs: &[RefEntry], worktrees: &mut [WorktreeEntry], restoring: bool) {
     // Match the automatic comparison destination in App.tsx: prefer fetched remote refs.
     let names = ["main", "master", "develop", "trunk"];
     let base = names.iter().find_map(|name| refs.iter().find(|entry|
@@ -1148,7 +1182,7 @@ fn mark_merged_worktrees(root: &Path, common_dir: &str, refs: &[RefEntry], workt
         .or_else(|| names.iter().find_map(|name| refs.iter().find(|entry|
             entry.kind == "branch" && entry.name == *name)));
     let Some(base) = base else { return };
-    let scan = badge_scan(common_dir, &base.target);
+    let scan = badge_scan(common_dir, &base.target, restoring);
     let clean = scan.get_or_init(|| clean_merged_heads(root, &base.target, worktrees, &names));
     for tree in worktrees {
         if !tree.bare && !tree.prunable && !names.contains(&tree.branch.as_str())
@@ -3149,14 +3183,21 @@ mod worktree_listing_tests {
     use std::sync::Arc;
 
     #[test]
-    fn only_overlapping_badge_scans_for_the_same_repository_and_base_are_shared() {
-        let first = badge_scan("app/.git", "abc");
-        let second = badge_scan("app/.git", "abc");
+    fn only_overlapping_startup_badge_scans_for_the_same_repository_and_base_are_shared() {
+        let first = badge_scan("app/.git", "abc", true);
+        let second = badge_scan("app/.git", "abc", true);
         assert!(Arc::ptr_eq(&first, &second));
-        assert!(!Arc::ptr_eq(&first, &badge_scan("clone/.git", "abc")));
-        assert!(!Arc::ptr_eq(&first, &badge_scan("app/.git", "def")));
+        assert!(!Arc::ptr_eq(&first, &badge_scan("clone/.git", "abc", true)));
+        assert!(!Arc::ptr_eq(&first, &badge_scan("app/.git", "def", true)));
+        let refresh = badge_scan("app/.git", "abc", false);
+        assert!(!Arc::ptr_eq(&first, &refresh));
+        assert!(!Arc::ptr_eq(&refresh, &badge_scan("app/.git", "abc", false)));
+        // The refresh sees a clean checkout after discard. The older scan finishes last.
+        refresh.set([("topic".into(), "abc".into())].into()).unwrap();
         first.set(Default::default()).unwrap();
-        assert!(!Arc::ptr_eq(&first, &badge_scan("app/.git", "abc")));
+        assert_eq!(refresh.get().unwrap()["topic"], "abc");
+        assert!(second.get().unwrap().is_empty());
+        assert!(!Arc::ptr_eq(&first, &badge_scan("app/.git", "abc", true)));
     }
 
     #[test]

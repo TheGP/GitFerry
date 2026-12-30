@@ -27,14 +27,6 @@ export function missingDefaultBranch(refs: { name: string; kind: string }[], tre
   return ["main", "master"].find(name => refs.some(ref => ref.kind === "branch" && ref.name === name));
 }
 
-export function suggestedWorktreePath(primary: string, branch: string, trees: Worktree[]): string {
-  const base = `${primary.replace(/[\\/]+$/, "")}-${branch.replace(/\//g, "-")}`;
-  const occupied = new Set(trees.map(tree => repositoryKey(tree.path)));
-  let path = base;
-  for (let suffix = 2; occupied.has(repositoryKey(path)); suffix++) path = `${base}-${suffix}`;
-  return path;
-}
-
 export function availableWorktrees<T extends WorktreeRepository>(repo: T, tabs: T[], order: string[] = [], manualOrder = false): Worktree[] {
   const members = tabs.filter(tab => worktreeGroupKey(tab) === worktreeGroupKey(repo));
   const listed = (repo.worktrees ?? []).filter(entry => !entry.bare);

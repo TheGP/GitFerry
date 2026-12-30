@@ -128,6 +128,7 @@ async fn repo_snapshot(
     app: tauri::AppHandle,
     path: String,
     offset: usize,
+    restoring: Option<bool>,
 ) -> Result<RepoSnapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if path.starts_with("ssh://") {
@@ -156,12 +157,29 @@ async fn repo_snapshot(
                 Response::Error(error) => Err(error),
                 _ => Err("Unexpected remote response".to_string()),
             }
+        } else if restoring.unwrap_or(false) {
+            gitferry_agent::restore_snapshot(&path, offset, 100)
         } else {
             snapshot(&path, offset, 100)
         }
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn suggest_worktree_path(app: tauri::AppHandle, path: String, branch: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if path.starts_with("ssh://") {
+            let (_, remote_path) = remote::parse_uri(&path)?;
+            let request = Request::SuggestWorktreePath { path: remote_path.to_string(), branch };
+            match app.state::<remote::RemoteManager>().call(&path, &agent_resources(&app), request)? {
+                Response::WorktreePath(folder) => Ok(folder),
+                Response::Error(error) => Err(error),
+                _ => Err("Unexpected remote response".into()),
+            }
+        } else { gitferry_agent::suggest_worktree_path(&path, &branch) }
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -722,6 +740,7 @@ pub fn run() {
         .plugin(window_state.build())
         .invoke_handler(tauri::generate_handler![
             repo_snapshot,
+            suggest_worktree_path,
             file_links::take_file_links,
             file_links::resolve_file_link,
             mcp::mcp_start,

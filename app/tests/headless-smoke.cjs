@@ -1828,6 +1828,7 @@ async function bridge(command, args) {
   });
   const commands = {
     repo_snapshot: ["snapshot", { path: args.path, offset: args.offset, limit: 100 }],
+    suggest_worktree_path: ["suggest_worktree_path", { path: args.path, branch: args.branch }],
     repo_state: ["state", { path: args.path }],
     repo_rebase_plan: ["rebase_plan", { path: args.path, onto: args.onto }],
     repo_search: [args.codeSearch ? "find_changes" : "search", { path: args.path, query: args.query, offset: args.offset, limit: 100 }],

@@ -21,7 +21,7 @@ import { createFileLinkQueue, filePosition, type FileLinkBatch, type ResolvedFil
 import { forgetWindowGrowth, growWindow, shrinkWindow } from "./windowGrow";
 import { highlightRows, repositoryKey, mcpConfiguration, snapshotDiffTarget, fileFromSnapshotDiff, fileRangeRows, type McpRequest, type McpConnection, type FileRange } from "./mcpNavigation";
 import "./App.css";
-import { availableWorktrees, isDefaultBranchWorktree, missingDefaultBranch, repositoryTabs, reorderRepositoryTabs, suggestedWorktreePath, worktreeGroupKey, worktreeLabel, type Worktree } from "./worktreeTabs";
+import { availableWorktrees, isDefaultBranchWorktree, missingDefaultBranch, repositoryTabs, reorderRepositoryTabs, worktreeGroupKey, worktreeLabel, type Worktree } from "./worktreeTabs";
 import { parseRepositoryMetadata, repositoryMetadataCache } from "./worktreeSession";
 
 type Status = { path: string; index: string; worktree: string; worktreeRevision?: string; indexRevision?: string };
@@ -1114,8 +1114,9 @@ function App() {
     const listed = (repositoryActive(opened) ? selectedWorktrees() : opened.worktrees)?.find(tree => repositoryKey(tree.path) === repositoryKey(path));
     if (listed && (listed.branch !== opened.branch || listed.head !== opened.head) && !opened.loading && !opened.loadError) {
       const previous = activePath();
-      const refreshed = await refresh(opened.path);
-      if (request !== worktreeRequest || activePath() !== previous || !tabs().some(tab => tab.path === opened.path)) return;
+      const stillCurrent = () => request === worktreeRequest && activePath() === previous && tabs().some(tab => tab.path === opened.path);
+      const refreshed = await refresh(opened.path, stillCurrent);
+      if (!stillCurrent()) return;
       if (!refreshed) { setError(`Could not refresh the worktree at ${path}. Try opening it again.`, "Opening worktree"); return; }
     }
     activateTab(opened.path);
@@ -1390,9 +1391,9 @@ function App() {
     localStorage.setItem(manualWorktreeOrderKey, JSON.stringify([...manualWorktreeOrder()]));
     localStorage.setItem(worktreeMetadataKey, JSON.stringify(repositoryMetadataCache(tabs(), parseRepositoryMetadata(localStorage.getItem(worktreeMetadataKey)))));
   }
-  async function restoreRepo(path: string) {
+  async function restoreRepo(path: string, restoring = false) {
     try {
-      const result = await invoke<Repo>("repo_snapshot", { path, offset: 0 });
+      const result = await invoke<Repo>("repo_snapshot", { path, offset: 0, restoring });
       batch(() => {
         setTabs(current => current.map(item => item.path === path && item.loading ? result : item));
         if (activePath() === path) setActivePath(result.path);
@@ -1447,12 +1448,13 @@ function App() {
     const path = await open({ directory: true, multiple: false, title: "Open a Git repository" });
     if (typeof path === "string") await openRepo(path);
   }
-  async function refresh(path = activePath()) {
+  async function refresh(path = activePath(), stillCurrent = () => true) {
     if (!isTauri()) return false;
     const current = tabs().find(item => item.path === path);
     if (!path || !current || current.loading || current.loadError) return false;
     try {
       const update = await invoke<Repo>("repo_snapshot", { path, offset: 0 });
+      if (!stillCurrent()) return false;
       preserveDiffScroll(activePath() === path ? detailsScroll : undefined, () => setTabs(current => current.map(item => {
         if (item.path !== path) return item;
         const overlap = item.commits.findIndex(commit => commit.hash === update.commits[update.commits.length - 1]?.hash);
@@ -1460,9 +1462,10 @@ function App() {
       })));
       if (activePath() === path) setError("");
       refreshWorkingDiff(path);
-      await reconcileWorktrees(update);
+      await reconcileWorktrees(update, stillCurrent);
       return true;
     } catch (cause) {
+      if (!stillCurrent()) return false;
       if (!await recoverMissingWorktree(path, cause) && activePath() === path) setError(String(cause), "Refreshing repository");
       return false;
     }
@@ -2378,16 +2381,19 @@ function App() {
     const x = point?.x ?? rect.right - 8, y = point?.y ?? rect.top + 20;
     setRefMenu({ ref, x: Math.max(8, Math.min(x, innerWidth - 222)), y: Math.max(8, Math.min(y, innerHeight - 250)) });
   }
-  function createWorktree(branch: string) {
+  let folderRequest = 0;
+  async function createWorktree(branch: string) {
     const owner = repo();
     if (!owner) return;
-    const primary = owner.worktrees?.[0]?.path ?? owner.path;
-    const sshHost = primary.match(/^ssh:\/\/[^/]+/)?.[0] ?? "";
+    const request = ++folderRequest;
+    const sshHost = owner.path.match(/^ssh:\/\/[^/]+/)?.[0] ?? "";
     setRefMenu(null); setBranchMenu(false);
+    const folder = await invoke<string>("suggest_worktree_path", { path: owner.path, branch }).catch(() => "");
+    if (request !== folderRequest || activePath() !== owner.path || actionDialog()) return;
     openActionDialog({ title: `Open ${branch} in a new worktree`,
-      description: "Choose a new folder for this checkout.",
+      description: folder ? "Choose a new folder for this checkout." : "Could not check available folders. Enter a new folder path manually.",
       submitLabel: "Create worktree",
-      fields: [{ key: "folder", label: "Absolute folder path", value: suggestedWorktreePath(primary, branch, owner.worktrees ?? []).slice(sshHost.length) }],
+      fields: [{ key: "folder", label: "Absolute folder path", value: folder }],
       onSubmit: ({ folder }) => {
         if (sshHost && !folder.startsWith("/")) { setError("Enter an absolute path on the SSH host.", "Create worktree"); return; }
         void runAction({ kind: "add_worktree", value: { path: sshHost + folder, branch } }, undefined, owner.path);
@@ -3041,7 +3047,7 @@ function App() {
         : `Delete this checkout folder: ${tree.path}\n${tree.branch === "Detached HEAD" ? "The commits must be reachable from an existing branch or tag." : "The branch is kept."} Worktrees with uncommitted changes or locks cannot be removed.`,
       submitLabel: tree.prunable ? "Forget stale worktree" : "Remove worktree", danger: true, fields: [], onSubmit: () => void removeWorktree(owner, tree) });
   }
-  async function reconcileWorktrees(current: Repo) {
+  async function reconcileWorktrees(current: Repo, stillCurrent = () => true) {
     if (!current.commonGitDir || !current.worktrees?.length) return;
     const group = worktreeGroupKey(current);
     const registered = new Set(current.worktrees.map(tree => repositoryKey(tree.path)));
@@ -3050,10 +3056,9 @@ function App() {
     for (const tab of stale) {
       // A snapshot may race a newly created worktree. Close only a checkout confirmed missing,
       // not a live tab omitted by an older listing or a temporary permission/connection error.
-      try { await invoke<RepoState>("repo_state", { path: tab.path }); continue; }
-      catch (cause) {
-        if (!isMissingRepository(cause)) continue;
-      }
+      const missing = await invoke<RepoState>("repo_state", { path: tab.path }).then(() => false, isMissingRepository);
+      if (!stillCurrent()) return;
+      if (!missing) continue;
       const draft = fileDraft(), editing = sideEditor();
       if (draft?.repo === tab.path && draft.text !== draft.original || editing?.repo === tab.path && sideEditorDirty()) continue;
       if (activePath() === tab.path) activateTab(current.path);
@@ -3310,7 +3315,7 @@ function App() {
       const saved = JSON.parse(localStorage.getItem(recentKey) ?? "[]");
       if (Array.isArray(saved)) setRecent(saved.filter((item): item is string => typeof item === "string"));
     } catch { /* Ignore invalid old settings. */ }
-    for (const item of restored.tabs) void restoreRepo(item.path);
+    for (const item of restored.tabs) void restoreRepo(item.path, true);
     const interval = window.setInterval(() => { if (watchFallback() && document.visibilityState === "visible") void refreshState(); }, 8000);
     const focus = () => void refreshState();
     const visibility = () => { if (document.visibilityState === "visible") void refreshState(); };

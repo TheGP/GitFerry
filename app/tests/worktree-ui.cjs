@@ -50,6 +50,10 @@ async function main() {
   page.on("pageerror", error => errors.push(error.message));
   await page.exposeFunction("__testInvoke", async (command, args) => {
     if (command === "take_file_links") return { links: [], dropped: 0 };
+    if (command === "suggest_worktree_path") {
+      assert.deepEqual(args, { path: primary, branch: "master" });
+      return "C:/repos/app-master-2";
+    }
     if (["repo_snapshot", "repo_state", "repo_action"].includes(command)) {
       if (missingPaths.has(args.path)) throw new Error("Cannot open repository path: The system cannot find the file specified. (os error 2)");
       if (deniedPaths.has(args.path)) throw new Error("Cannot open repository path: Permission denied (os error 13)");
@@ -77,9 +81,13 @@ async function main() {
     }
     if (command === "repo_snapshot") {
       if (releaseSnapshots) await releaseSnapshots.promise;
-      if (destinationGate?.path === args.path) { destinationGate.started = true; await destinationGate.promise; }
       if (failNextSnapshot === args.path) { failNextSnapshot = null; throw new Error("Cannot open repository path: The system cannot find the file specified. (os error 2)"); }
       const result = snapshot(args.path);
+      if (destinationGate?.path === args.path) {
+        result.worktrees = structuredClone(result.worktrees);
+        destinationGate.started = true;
+        await destinationGate.promise;
+      }
       if (showSidebarRefs) result.refs = [
         { name: "feature/nested/topic", kind: "branch", target: "1".repeat(40), isHead: true },
         { name: "feature/other", kind: "branch", target: "1".repeat(40), isHead: false },
@@ -127,7 +135,9 @@ async function main() {
         if (command === "plugin:event|listen") { window.__events[args.event] = window.__callbacks.get(args.handler); return args.handler; }
         if (command === "mcp_request_active") return window.__mcpWaiters.has(args.id);
         if (command === "mcp_reply") { window.__mcpWaiters.get(args.id)?.(args); window.__mcpWaiters.delete(args.id); return; }
-        return window.__testInvoke(command, args);
+        const result = await window.__testInvoke(command, args);
+        if (command === "repo_snapshot" && result.branch === "renamed") window.__oldSnapshotReturned = true;
+        return result;
       },
     };
     if (!localStorage.getItem("worktree-test-initialized")) {
@@ -213,8 +223,14 @@ async function main() {
   for (let attempt = 0; !destinationGate.started && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
   assert.ok(destinationGate.started);
   assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), primary, "Keep the current checkout visible until the changed tab is ready");
-  destinationGate = null; releaseRename();
-  await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "renamed");
+  destinationGate = null;
+  topicTree.branch = "renamed-again";
+  await page.locator(`.worktree-tab[title='${topic}']`).click();
+  await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "renamed-again");
+  releaseRename();
+  await page.waitForFunction(() => window.__oldSnapshotReturned);
+  assert.equal(await page.$eval(".branch-chip", chip => chip.title), "renamed-again", "An older response cannot replace the latest branch");
+  assert.equal(await page.$eval(".worktree-tab.active .worktree-name", tab => tab.textContent), "renamed-again");
   await page.locator(`.worktree-tab[title='${primary}']`).click();
   await waitDiff("main base");
   topicTree.branch = "topic-next";
@@ -638,6 +654,7 @@ async function main() {
   await page.locator(".worktree-shortcut").click();
   await page.waitForSelector(".action-dialog");
   assert.match(await page.$eval(".action-dialog", dialog => dialog.textContent), /Open master in a new worktree/);
+  assert.equal(await page.$eval(".action-dialog input", input => input.value), "C:/repos/app-master-2");
   await page.keyboard.press("Escape");
   assert.equal(worktrees.length, 1, "Cancelling the shortcut leaves all checkouts alone");
   assert.equal(await page.$eval(".worktree-tab.active", tab => tab.textContent.trim()), "feature");

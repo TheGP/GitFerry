@@ -416,6 +416,7 @@ pub enum Request {
         offset: usize,
         limit: usize,
     },
+    SuggestWorktreePath { path: String, branch: String },
     State {
         path: String,
     },
@@ -509,6 +510,7 @@ pub enum Request {
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Response {
     Snapshot(RepoSnapshot),
+    WorktreePath(String),
     State(RepoState),
     Changed(bool),
     RebasePlan(Vec<RebaseCommit>),

@@ -10,6 +10,36 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 #[test]
+fn suggested_folder_skips_registered_and_unregistered_paths_on_the_repository_host() {
+    let temp = tempfile::tempdir().unwrap();
+    let primary = temp.path().join("primary");
+    git(temp.path(), &["init", "-q", "-b", "main", primary.to_str().unwrap()]);
+    git(&primary, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "Base", "--allow-empty"]);
+    let suggest = || {
+        let response = gitferry_agent::handle(Request::SuggestWorktreePath {
+            path: primary.to_str().unwrap().into(), branch: "fix/ui".into(),
+        });
+        let Response::WorktreePath(path) = response else { panic!("Expected a suggested path") };
+        std::path::PathBuf::from(path)
+    };
+    let base = suggest();
+    assert_eq!(base.file_name().unwrap(), "primary-fix-ui");
+    assert!(!base.exists());
+    std::fs::create_dir(&base).unwrap();
+    std::fs::write(base.join("keep.txt"), "keep").unwrap();
+    std::fs::write(base.with_file_name("primary-fix-ui-2"), "occupied").unwrap();
+    let registered = base.with_file_name("primary-fix-ui-3");
+    git(&primary, &["worktree", "add", "--detach", registered.to_str().unwrap()]);
+    std::fs::rename(&registered, temp.path().join("moved")).unwrap();
+    assert_eq!(suggest(), base.with_file_name("primary-fix-ui-4"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("missing", base.with_file_name("primary-fix-ui-4")).unwrap();
+        assert_eq!(suggest(), base.with_file_name("primary-fix-ui-5"));
+    }
+}
+
+#[test]
 fn add_worktree_opens_existing_branch_and_preserves_dirty_checkout() {
     let temp = tempfile::tempdir().unwrap();
     let primary = temp.path().join("primary");
