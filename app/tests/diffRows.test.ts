@@ -369,6 +369,48 @@ test("registration identity survives neighboring insertions in either order with
   }
 });
 
+test("registration navigation follows the edited argument with or without an unchanged neighbor", () => {
+  for (const [receiver, neighbor, original, edited, extra] of [
+    ["settings", '"chunkSize", "25", parseBytes', '"cacheSize", "10", parseBytes', '"cacheSize", "20", parseBytes', '"cacheLimit", "10", parseBytes'],
+    ["errors", '"guest", "403", parseError', '"public", "404", parseError', '"private", "404", parseError', '"public", "500", parseError'],
+    ["bus", "EVENT_LOGIN, trace, debugOptions", "EVENT_OPEN, log, options", "EVENT_OPEN, audit, debugOptions", "EVENT_CLOSE, log, options"],
+    ["bus", "guest, EVENT_LOGIN, trace", "team, EVENT_OPEN, log", "project, EVENT_OPEN, log", "team, EVENT_CLOSE, audit"],
+    ["bus", '"idle", handlers.trace, traceConfiguration', '"ready", handlers.log, logConfiguration', '"ready", handlers.audit, auditConfiguration', '"closed", handlers.log, logConfiguration'],
+    ["bus", '"idle", trace, traceOptionsDefault', '"ready", log, logOptionsDefault', '"ready", audit, auditOptionsDefault', '"closed", log, logOptionsDefault'],
+    ["bus", '"guest", upload, uploadHandlerV2', '"team", upload, uploadHandlerV2', '"project", upload, uploadHandlerV2', '"team", download, downloadHandlerV2'],
+    ["bus", '"guest", upload, uploadFile', '"team", upload, uploadFile', '"project", upload, uploadFile', '"team", download, downloadFile'],
+    ["bus", '"guest", stream.load, loadConfigHandler', '"team", stream.load, loadConfigHandler', '"project", stream.load, loadConfigHandler', '"team", stream.health, healthHandler'],
+  ]) {
+    const call = (args: string) => `${receiver}.register(${args});`;
+    for (const prefix of [[], [call(neighbor)]]) {
+      const before = [...prefix, call(original)], line = before.length;
+      checkNavigation(before, [...prefix, call(extra), call(edited)], [line], [line + 1]);
+      checkNavigation(before, [...prefix, call(edited), call(extra)], [line], [line]);
+    }
+  }
+});
+
+test("adjacent scopes disambiguate callbacks in drafts and Git context lines", () => {
+  const old = 'bus.register("team", upload, send);';
+  const edited = 'bus.register("project", upload, send);';
+  const extra = 'bus.register("team", download, receive);';
+  const neighbor = 'bus.register("guest", upload, send);';
+  const unrelated = 'other.register("guest", log, options);';
+  checkNavigation([unrelated, 'bus.register("ready", log, options);'],
+    [unrelated, 'bus.register("closed", log, options);', 'bus.register("ready", audit, debugOptions);'], [2], [3]);
+  for (const above of [true, false]) {
+    const left = above ? [neighbor] : [], right = above ? [] : [neighbor];
+    const line = left.length + 1;
+    for (const added of [[extra, edited], [edited, extra]]) {
+      const expected = line + added.indexOf(edited);
+      checkNavigation([...left, old, ...right], [...left, ...added, ...right], [line], [expected]);
+      const text = ["@@ -1,2 +1,3 @@", ...left.map(s => " " + s), "-" + old,
+        ...added.map(s => "+" + s), ...right.map(s => " " + s)].join("\n");
+      assert.deepEqual(workingLineMapper({ text, truncated: false })([line]), [expected]);
+    }
+  }
+});
+
 test("editing a neighboring registration does not change the selected scope or listener", () => {
   for (const [neighbor, changed, original, edited, extra] of [
     ['"team", "sync", start', '"team", "sync", restart', '"team", "upload", save', '"project", "upload", save', '"team", "health", save'],

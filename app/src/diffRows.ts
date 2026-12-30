@@ -156,23 +156,27 @@ const eventLabel = /^(?:event|topic|signal)s?$/i;
 // Apply the same evidence to either slot. Only distinct words can link
 // a key to a callback, but a shared event label can identify the key slot.
 function binding(value: string, alternate: string) {
-  const tokens = bindingWords(value), other = bindingWords(alternate);
-  const words = new Set(tokens), alternatives = new Set(other);
+  const words = new Set(bindingWords(value)), alternatives = new Set(bindingWords(alternate));
+  let event = false, related = false;
   for (const word of alternatives) {
     if (!words.delete(word)) continue;
     alternatives.delete(word);
+    related = true;
+    if (eventLabel.test(word)) event = true;
   }
   // Dots and event labels inside string literals don't identify namespaces.
   const literal = value.startsWith('"') || alternate.startsWith('"');
   const dot = literal ? -1 : value.lastIndexOf(".");
   const qualified = dot > 0 && dot === alternate.lastIndexOf(".") && value.startsWith(alternate.slice(0, dot + 1));
   const eventGroup = qualified && eventLabel.test(bindingWords(value.slice(0, dot)).pop() ?? "");
-  const last = tokens[tokens.length - 1];
-  const sharedEnd = tokens.length > 1 && other.length > 1 && last === other[other.length - 1];
-  const event = !literal && sharedEnd && eventLabel.test(last);
-  return { words, alternatives, event, qualified, eventGroup, sharedEnd };
+  return { words, alternatives, event: event && !literal, qualified, eventGroup, related };
 }
-function eventScore(key: Registration, other: Registration, useFallback: boolean, name: string, alternative: string) {
+function registration(line: string, name: string) {
+  const call = statement.exec(line);
+  const key = call && call[1] === name && call[2] === "(" ? callKey(name, line.slice(call[0].length)) : undefined;
+  return typeof key === "object" ? key : undefined;
+}
+function eventScore(key: Registration, other: Registration, useFallback: boolean, name: string, alternative: string, context?: string[]) {
   const sameHandler = key.handler && key.handler === other.handler;
   if (key.first === other.first) {
     if (!key.path || !other.path) {
@@ -187,9 +191,8 @@ function eventScore(key: Registration, other: Registration, useFallback: boolean
   // A quoted name after a variable scope survives changes to both the
   // scope and callback, including when the other call has only two arguments.
   if (key.path.startsWith('"') && !key.first.startsWith('"')) return 1.75;
-  const call = statement.exec(alternative);
-  const rival = call && call[1] === name && call[2] === "(" ? callKey(name, alternative.slice(call[0].length)) : undefined;
-  if (typeof rival !== "object" || rival.first !== key.first || !rival.path || rival.path === key.path) {
+  const rival = registration(alternative, name);
+  if (!rival || rival.first !== key.first || !rival.path || rival.path === key.path) {
     return sameHandler ? 1.5 : 1.25;
   }
   // The rival keeps the first argument (1.5). An intact first/last pair
@@ -207,12 +210,12 @@ function eventScore(key: Registration, other: Registration, useFallback: boolean
     for (const word of second.words) if (words.has(word)) return 1.75;
     const nextWords = handler === next ? words : new Set(bindingWords(next));
     if (bindingWords(key.first).some(word => words.has(word) && nextWords.has(word))) return 1.25;
-    // A custom parser can also handle status codes. Require a stable parser
-    // plus related keys (minSize/maxSize) or a change of value type (10/auto).
+    // Settings and scoped response codes both use parsers. Look for related
+    // keys in either position, including cacheSize/cacheLimit and minSize/maxSize.
     const numeric = /^"-?\d+(?:\.\d+)?"$/;
-    if (keepsFirstPair && /^parse(?:\p{Lu}|$)/u.test(handler)) {
+    if (words.has("parse") && nextWords.has("parse")) {
       const before = numeric.test(key.path), after = numeric.test(rival.path);
-      if (before !== after || (before && first.sharedEnd)) return 1.25;
+      if (before !== after || (before && (bindingWords(name).includes("settings") || (keepsFirstPair && first.related)))) return 1.25;
     }
     const valueHandler = (name: string) => /^(?:Number|BigInt|validate|check)$/.test(name)
       || /^(?:parse|validate|check|to)(?:Int|Integer|Number|Float|Decimal|String|Boolean)$/.test(name);
@@ -225,28 +228,33 @@ function eventScore(key: Registration, other: Registration, useFallback: boolean
   const keepsSecondPair = sameHandler && !keepsFirstPair;
   // Events.Upload names an event more precisely than EventScope.Admin.
   if (first.eventGroup !== second.eventGroup) return first.eventGroup ? 1.25 : 1.75;
-  if (first.event) return 1.25;
+  if (first.event && !second.qualified) return 1.25;
   for (const word of second.alternatives) if (first.words.has(word)) return 1.25;
   if (keepsSecondPair && key.handler && identifier.test(key.handler)) {
     // writeLogOptions extends the callback name. An event can occur
     // anywhere in a callback name, as in uploadFile or handleUpload.
     const handler = memberName(key.handler), subject = memberName(key.path);
-    if (handler.startsWith(subject) && handler !== subject) {
-      const suffix = handler.slice(subject.length);
-      if (/^_?(?:options|opts|config|settings)(?:V\d+)?$/i.test(suffix)) return 1.25;
-      // Matching suffixes (logLevel/auditLevel) suggest an extra argument
-      // unless the suffix itself identifies a callback.
-      if (quoted && !second.qualified && !second.event && rival.handler === rival.path + suffix &&
-        !["Handler", "Listener", "Callback"].includes(suffix)) return 1.25;
-    }
+    const suffix = handler.startsWith(subject) ? handler.slice(subject.length) : "";
+    const callback = bindingWords(suffix).some(word => word === "handler" || word === "listener" || word === "callback");
+    const parallel = suffix && rival.handler && memberName(rival.handler) === memberName(rival.path) + suffix;
+    if (parallel && first.event) return 1.25;
+    const option = /^_?(?:options|opts|config|settings|level$|context$)/i.test(suffix);
+    if (!callback && option && (parallel || !second.qualified)) return 1.25;
+    // An unchanged call can establish a scope/event pair even when the
+    // callback name doesn't mention the event.
     if (bindingWords(handler).some(word => second.words.has(word))) return 1.75;
+    if (quoted && !second.event && context?.some(line => {
+      const neighbor = registration(line, name);
+      return neighbor && neighbor.first !== key.first && neighbor.path === key.path && neighbor.handler === key.handler;
+    })) return 1.75;
   }
+  if (first.event) return 1.25;
   if (second.event && (!quoted || second.qualified || keepsSecondPair)) return 1.75;
   if (quoted) return 1.25;
   if (first.qualified !== second.qualified) return first.qualified ? 1.25 : 1.75;
   return keepsSecondPair ? 1.75 : 1.25;
 }
-function statementScore(left: string, right: string, useFallback: boolean, alternative: string) {
+function statementScore(left: string, right: string, useFallback: boolean, alternative: string, context?: string[]) {
   if (left === right) return structural.test(left) ? 0 : 3;
   if (/^return\b/.test(left) && /^return\b/.test(right)) return 1;
   const a = statement.exec(left);
@@ -260,7 +268,7 @@ function statementScore(left: string, right: string, useFallback: boolean, alter
     if (key === other) return 2;
     if (typeof key === "object" && typeof other === "object") {
       if (key.first === other.first && key.path === other.path) return 2;
-      return routeScore(key, other, useFallback) ?? eventScore(key, other, useFallback, a[1], alternative);
+      return routeScore(key, other, useFallback) ?? eventScore(key, other, useFallback, a[1], alternative, context);
     }
   }
   return 1;
@@ -311,7 +319,7 @@ function anchors(lines: string[], start: number, end: number, shared?: Set<strin
 function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
   let similarityBudget = LINE_ALIGNMENT_BUDGET;
   const trim = (line: string) => line.trim();
-  return function append(before: string[], after: string[], offset = 0, initialShift = 0, exact = true) {
+  return function append(before: string[], after: string[], offset = 0, initialShift = 0, exact = true, leading = "", trailing = "") {
     let shift = 0;
     type Pending = EditBlock & { merged?: boolean };
     const pending: Pending[] = [];
@@ -342,6 +350,12 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
         return;
       }
       const oldStart = start - 1, newStart = oldStart + shift;
+      const prior = before[oldStart - 1] ?? leading, next = before[oldStart + removed] ?? trailing;
+      const context = [
+        prior === (after[newStart - 1] ?? leading) ? prior.trim() : "",
+        next === (after[newStart + added] ?? trailing) ? next.trim() : "",
+      ];
+      const neighbors = Math.min(removed, added) === 1 ? context : undefined;
       const left = exact ? before.slice(oldStart, oldStart + removed).map(trim) : before;
       const right = exact ? after.slice(newStart, newStart + added).map(trim) : after;
       const base = exact ? offset + oldStart : offset, delta = exact ? initialShift + shift : initialShift;
@@ -365,10 +379,10 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
           const reference = removed <= added ? a : b;
           const candidate = removed <= added ? b : a;
           const alternative = removed <= added ? shiftedRight : shiftedLeft;
-          const original = statementScore(reference, candidate, useFallback, alternative);
+          const original = statementScore(reference, candidate, useFallback, alternative, neighbors);
           score += original;
           if (removed === added) continue;
-          const shifted = statementScore(reference, alternative, useFallback, candidate);
+          const shifted = statementScore(reference, alternative, useFallback, candidate, neighbors);
           gain += (shifted || -1) - original;
           // Only break ties when emitting the chosen gaps. Bound word comparisons across the file.
           if (emit && !useFallback && original === shifted && original > 0 && original < 3) {
@@ -420,7 +434,7 @@ function createAlignment(blocks: EditBlock[], budget = { remaining: 20_000 }) {
           return;
         }
       }
-      append(left, right, base, delta, false);
+      append(left, right, base, delta, false, context[0], context[1]);
     }
     for (const change of editorLineChanges(before, after, budget)) {
       const start = change.removed?.startLine ?? change.startLine - shift;
@@ -464,6 +478,7 @@ export function workingLineMapper(patch: { text: string; truncated: boolean }, b
     const first = rows[index];
     if (first.kind !== "added" && first.kind !== "deleted") { index++; continue; }
     const before: string[] = [], after: string[] = [];
+    const previous = rows[index - 1];
     let trailingContext = 0;
     while (index < rows.length) {
       const row = rows[index];
@@ -482,8 +497,11 @@ export function workingLineMapper(patch: { text: string; truncated: boolean }, b
     before.length -= trailingContext;
     after.length -= trailingContext;
     const start = first.oldNumber ?? (first.newNumber ?? 1) - shift;
-    if (before.length && after.length) append(before, after, start - 1, shift);
-    else blocks.push({ start, removed: before.length, added: after.length, shift });
+    if (before.length && after.length) {
+      const next = rows[index - trailingContext];
+      append(before, after, start - 1, shift, true, previous?.line.startsWith(" ") ? previous.line : "",
+        next?.line.startsWith(" ") ? next.line : "");
+    } else blocks.push({ start, removed: before.length, added: after.length, shift });
     shift += after.length - before.length;
   }
   const map = lineMapper(blocks);
