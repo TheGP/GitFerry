@@ -157,12 +157,11 @@ const optionLabel = /^(?:options|opts|config|configuration|settings|level|contex
 // Apply the same evidence to either slot. Only distinct words can link
 // a key to a callback, but a shared event label can identify the key slot.
 function binding(value: string, alternate: string) {
-  const words = new Set(bindingWords(value)), alternatives = new Set(bindingWords(alternate));
-  let related = false;
+  const tokens = bindingWords(value), other = bindingWords(alternate);
+  const words = new Set(tokens), alternatives = new Set(other);
+  const size = words.size, otherSize = alternatives.size;
   for (const word of alternatives) {
-    if (!words.delete(word)) continue;
-    alternatives.delete(word);
-    related = true;
+    if (words.delete(word)) alternatives.delete(word);
   }
   // Dots and event labels inside string literals don't identify namespaces.
   const literal = value.startsWith('"') || alternate.startsWith('"');
@@ -171,13 +170,13 @@ function binding(value: string, alternate: string) {
   const eventGroup = qualified && eventLabel.test(bindingWords(value.slice(0, dot)).pop() ?? "");
   // Look for a shared prefix or suffix on the member itself, as in
   // EVENT_OPEN or scopeAddedEvent. EventChannel.Admin names a channel.
-  const left = literal ? [] : bindingWords(memberName(value));
-  const right = literal ? [] : bindingWords(memberName(alternate));
-  const event = left.length > 0 && ((eventLabel.test(left[0]) && left[0] === right[0]) ||
+  const left = dot < 0 ? tokens : bindingWords(memberName(value));
+  const right = !literal && alternate.includes(".") ? bindingWords(memberName(alternate)) : other;
+  const event = !literal && left.length > 0 && ((eventLabel.test(left[0]) && left[0] === right[0]) ||
     (eventLabel.test(left[left.length - 1]) && left[left.length - 1] === right[right.length - 1]));
   // An explicit event namespace or name outweighs a callback match (2).
   const rank = eventGroup ? 4 : event ? 3 : qualified || literal ? 1 : 0;
-  return { words, alternatives, related, qualified, rank };
+  return { tokens, words, alternatives, size, otherSize, qualified, rank };
 }
 function registration(line: string, name: string) {
   const call = statement.exec(line);
@@ -217,20 +216,18 @@ function eventScore(key: Registration, other: Registration, useFallback: boolean
     const words = new Set(bindingWords(handler));
     for (const word of second.words) if (words.has(word)) return 1.75;
     const nextWords = handler === next ? words : new Set(bindingWords(next));
-    if (bindingWords(key.first).some(word => words.has(word) && nextWords.has(word))) return 1.25;
+    if (first.tokens.some(word => words.has(word) && nextWords.has(word))) return 1.25;
     const valueHandler = (name: string) => /^(?:Number|BigInt|validate|check)$/.test(name)
       || /^(?:parse|validate|check|to)(?:Int|Integer|Number|Float|Decimal|String|Boolean)$/.test(name);
     if (valueHandler(handler) && valueHandler(next)) return 1.25;
-    // A common scope prefix and a numeric response code can look like a parsed default.
+    // Durations and sizes can look like status codes, even when the parser changes.
     const numeric = /^"-?\d+(?:\.\d+)?"$/;
     if (words.has("parse") && nextWords.has("parse") && (numeric.test(key.path) || numeric.test(rival.path))) {
-      const status = /^"[1-5]\d{2}"$/;
-      const parsedDefault = keepsFirstPair && !words.has("error") &&
-        (first.related || !status.test(key.path) || !status.test(rival.path));
-      return parsedDefault ? 1.25 : 1.75;
+      const response = /^"[1-5]\d{2}"$/.test(key.path) &&
+        [...words, ...nextWords, ...bindingWords(name)].some(word => /^(?:errors?|responses?|status)$/.test(word));
+      return response ? 1.75 : 1.25;
     }
-    return keepsFirstPair && first.words.size > new Set(bindingWords(key.path)).size &&
-      first.alternatives.size > new Set(bindingWords(rival.path)).size ? 1.25 : 1.75;
+    return keepsFirstPair && first.words.size > second.size && first.alternatives.size > second.otherSize ? 1.25 : 1.75;
   }
   // Compare the two possible keys using the same evidence. Explicit event
   // namespaces outrank member names, followed by callback and context clues.
@@ -238,20 +235,27 @@ function eventScore(key: Registration, other: Registration, useFallback: boolean
   const keepsSecondPair = sameHandler && !keepsFirstPair;
   let firstRank = first.rank;
   let secondRank = quoted && !second.qualified && !keepsSecondPair ? 0 : second.rank;
+  let preferSecondOnTie = !quoted && keepsSecondPair;
   for (const word of second.alternatives) if (first.words.has(word)) firstRank = Math.max(firstRank, 2);
-  if (keepsSecondPair && key.handler && identifier.test(key.handler)) {
-    const words = bindingWords(memberName(key.handler));
-    const options = (tokens: string[]) => tokens[0] !== "handle" && tokens.some(word => optionLabel.test(word)) &&
-      !/^(?:handler|listener|callback)$/.test(tokens[tokens.length - 1]);
-    // Compare both tails so saveSettings alone doesn't imply listener options.
-    if (options(words) && rival.handler && options(bindingWords(memberName(rival.handler)))) {
+  if (keepsSecondPair && key.handler) {
+    const words = identifier.test(key.handler) ? bindingWords(memberName(key.handler)) : [];
+    const options = (value: string, tokens?: string[]) => {
+      if (value.startsWith("{")) return !/\b(?:handler|listener|callback)\b/.test(value);
+      if (/^(?:true|false|undefined|null)$/.test(value)) return true;
+      tokens ??= bindingWords(memberName(value));
+      return tokens[0] !== "handle" && tokens.some(word => optionLabel.test(word)) &&
+        !/^(?:handler|listener|callback)$/.test(tokens[tokens.length - 1]);
+    };
+    // Two sets of listener options identify the first key even if both names end in Event.
+    if (rival.handler && options(key.handler, words) && options(rival.handler)) {
       firstRank = Math.max(firstRank, 2);
-    } else if (words.some(word => second.words.has(word)) || (quoted && context?.some(line => {
+      preferSecondOnTie = false;
+    } else if (words.some(word => second.words.has(word)) || (words.length && quoted && context?.some(line => {
       const neighbor = registration(line, name);
       return neighbor && neighbor.first !== key.first && neighbor.path === key.path && neighbor.handler === key.handler;
     }))) secondRank = Math.max(secondRank, 2);
   }
-  const preferSecond = secondRank > firstRank || (firstRank === secondRank && !quoted && keepsSecondPair);
+  const preferSecond = secondRank > firstRank || (firstRank === secondRank && preferSecondOnTie);
   return preferSecond ? 1.75 : 1.25;
 }
 function statementScore(left: string, right: string, useFallback: boolean, alternative: string, context?: string[]) {
