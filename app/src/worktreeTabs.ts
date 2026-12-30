@@ -22,6 +22,11 @@ export function repositoryTabs<T extends WorktreeRepository>(tabs: T[], selected
 
 export const isDefaultBranchWorktree = (tree: { branch: string }) => tree.branch === "main" || tree.branch === "master";
 
+export function missingDefaultBranch(refs: { name: string; kind: string }[], trees: Worktree[]) {
+  if (!trees.length || trees.some(isDefaultBranchWorktree)) return;
+  return ["main", "master"].find(name => refs.some(ref => ref.kind === "branch" && ref.name === name));
+}
+
 export function availableWorktrees<T extends WorktreeRepository>(repo: T, tabs: T[], order: string[] = [], manualOrder = false): Worktree[] {
   const members = tabs.filter(tab => worktreeGroupKey(tab) === worktreeGroupKey(repo));
   const listed = (repo.worktrees ?? []).filter(entry => !entry.bare);
@@ -30,10 +35,11 @@ export function availableWorktrees<T extends WorktreeRepository>(repo: T, tabs: 
     const key = repositoryKey(tab.path);
     // A verified Git listing wins over old open-tab metadata after a checkout is removed.
     if (repo.worktrees?.length && !paths.has(key)) continue;
-    // Open checkouts retain their live branch information; an unavailable checkout can still be closed.
+    // Only the selected checkout has live status. Inactive tabs may have switched branches externally.
     const listed = paths.get(key);
     if (listed?.prunable) continue;
-    paths.set(key, { ...(listed ?? { head: null, bare: false, prunable: false }), path: tab.path, branch: tab.branch,
+    const branch = listed && key !== repositoryKey(repo.path) ? listed.branch : tab.branch;
+    paths.set(key, { ...(listed ?? { head: null, bare: false, prunable: false }), path: tab.path, branch,
       mergedInto: !tab.status?.length && listed?.branch === tab.branch && (tab.head === undefined || tab.head === listed.head) ? listed?.mergedInto : null });
   }
   const positions = new Map(order.map((path, index) => [repositoryKey(path), index]));

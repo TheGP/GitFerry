@@ -39,6 +39,8 @@ button { cursor: pointer; }
 .worktree-tabbar::-webkit-scrollbar-thumb { background: var(--theme-muted); border-radius: 3px; }
 .worktree-tabbar::-webkit-scrollbar-thumb:hover { background: var(--theme-secondary); }
 .worktree-tab { display: flex; flex: 0 0 auto; align-items: center; gap: 7px; height: 31px; max-width: 320px; padding: 7px 13px; color: var(--theme-secondary); background: transparent; border: 0; border-right: 1px solid var(--theme-border); }
+.worktree-tab.default-branch:first-child { position: sticky; left: 0; z-index: 2; }
+.worktree-tab.default-branch { background: var(--theme-chrome); }
 .worktree-tab:hover { background: var(--theme-heading); }
 .worktree-tab.active { color: var(--theme-text); background: var(--theme-toolbar); box-shadow: inset 0 -2px var(--theme-accent); }
 .worktree-tab svg { width: 13px; height: 13px; flex: none; }

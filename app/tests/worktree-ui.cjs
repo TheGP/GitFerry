@@ -615,8 +615,22 @@ async function main() {
   }
   console.log("Worktree recovery: occupied main branch navigation, external deletion, permission errors, navigation races and unsaved editors passed");
   const masterPath = "C:/trees/master with spaces";
+  worktrees[0].branch = "feature";
+  showBranchRefs = false;
   showMaster = true;
   await refresh();
+  await page.waitForSelector(".worktree-tabbar > .worktree-shortcut:first-child");
+  assert.equal(await page.$eval(".worktree-shortcut", tab => tab.textContent.trim()), "master");
+  await page.locator(".worktree-shortcut").click();
+  await page.waitForSelector(".action-dialog");
+  assert.match(await page.$eval(".action-dialog", dialog => dialog.textContent), /Open master in a new worktree/);
+  await page.keyboard.press("Escape");
+  assert.equal(worktrees.length, 1, "Cancelling the shortcut leaves all checkouts alone");
+  assert.equal(await page.$eval(".worktree-tab.active", tab => tab.textContent.trim()), "feature");
+  worktrees[0].branch = "main";
+  showBranchRefs = true;
+  await refresh();
+  await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "main" && !document.querySelector(".worktree-shortcut"));
   await page.keyboard.press("Escape");
   await page.locator(".branch-chip").click();
   await page.locator('button[aria-label="More actions for master"]').click();

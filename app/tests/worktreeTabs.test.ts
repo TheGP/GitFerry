@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { availableWorktrees, repositoryTabs, reorderRepositoryTabs, worktreeGroupKey, worktreeLabel } from "../src/worktreeTabs.ts";
+import { availableWorktrees, missingDefaultBranch, repositoryTabs, reorderRepositoryTabs, worktreeGroupKey, worktreeLabel } from "../src/worktreeTabs.ts";
 
 const primary = { path: "C:/repos/app", name: "app", repositoryName: "app", branch: "main", commonGitDir: "C:/repos/app/.git", worktrees: [{ path: "C:/repos/app", branch: "main", head: null, bare: false, prunable: false }, { path: "C:/trees/topic", branch: "topic", head: null, bare: false, prunable: false }] };
 const topic = { ...primary, path: "C:/trees/topic", name: "topic", branch: "topic" };
@@ -23,6 +23,21 @@ test("lists unopened and unavailable worktrees, updates opened branches and skip
   const repo = { ...primary, worktrees: [...primary.worktrees, { path: "C:/bare", branch: "", head: null, bare: true, prunable: false }, { path: "C:/gone", branch: "old", head: null, bare: false, prunable: true }] };
   assert.deepEqual(availableWorktrees(repo, [{ ...repo, branch: "renamed" }]).map(tree => [tree.path, tree.branch]), [[primary.path, "renamed"], [topic.path, "topic"], ["C:/gone", "old"]]);
   assert.equal(availableWorktrees(repo, [{ ...repo, path: "C:/gone", branch: "stale cache" }])[2].branch, "old", "Unavailable entries keep authoritative registration details");
+});
+test("a local default branch stays accessible after another checkout switches away and back", () => {
+  for (const name of ["main", "master"]) {
+    const refs = [{ kind: "branch", name }];
+    const original = { ...primary.worktrees[0], branch: name };
+    const switched = { ...original, branch: "feature" };
+    const repo = { ...topic, worktrees: [switched, topic.worktrees[1]] };
+    const trees = availableWorktrees(repo, [repo, { ...primary, branch: name }]);
+    assert.equal(trees.find(tree => tree.path === original.path)?.branch, "feature");
+    assert.equal(missingDefaultBranch(refs, trees), name);
+    assert.equal(missingDefaultBranch([{ kind: "remote", name: "origin/" + name }], trees), undefined);
+    const restored = availableWorktrees({ ...repo, worktrees: [original, topic.worktrees[1]] }, [repo, { ...primary, branch: "feature" }]);
+    assert.equal(restored[0].branch, name);
+    assert.equal(missingDefaultBranch(refs, restored), undefined);
+  }
 });
 test("repository reordering moves all its linked tabs together", () => {
   assert.deepEqual(reorderRepositoryTabs([primary, other, topic], primary.path, 1).map(tab => tab.path), [other.path, primary.path, topic.path]);
