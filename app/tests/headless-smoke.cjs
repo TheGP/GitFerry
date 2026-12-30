@@ -627,6 +627,15 @@ async function exerciseWorktreeRemoval(page) {
   git(linked, "add", "base.txt");
   git(linked, "restore", "--staged", "base.txt"); git(linked, "restore", "base.txt");
   await page.waitForSelector(".worktree-tab.active .worktree-merged");
+  // Start from a dirty snapshot, so a cached clean badge cannot mask a missing refresh.
+  fs.writeFileSync(path.join(linked, "base.txt"), "discard this last change\n");
+  await shortcut(page, "r");
+  await page.waitForSelector(".summary-diff-heading .row-action::-p-text(Discard)");
+  await page.waitForFunction(() => !document.querySelector(".worktree-tab.active .worktree-merged"));
+  await click(page, ".summary-diff-heading .row-action::-p-text(Discard)");
+  await click(page, ".summary-diff-heading .row-action.armed");
+  await page.waitForSelector(".worktree-tab.active .worktree-merged");
+  assert.equal(git(linked, "status", "--porcelain"), "");
   const requestRemoval = async () => {
     await page.waitForFunction(() => document.querySelector(".worktree-tab.active") && !document.querySelector(".worktree-tab.active").disabled);
     await click(page, ".worktree-tab.active", { button: "right" });

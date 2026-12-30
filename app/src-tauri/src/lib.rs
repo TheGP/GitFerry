@@ -679,6 +679,9 @@ fn ssh_forget_credential(askpass: tauri::State<std::sync::Arc<askpass::Askpass>>
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let window_state = tauri_plugin_window_state::Builder::default();
+    #[cfg(target_os = "macos")]
+    let window_state = window_state.skip_initial_state("main");
     tauri::Builder::default()
         .manage(file_links::FileLinks::default())
         // This plugin must be registered first so subsequent launches hand their URL to this UI.
@@ -687,6 +690,18 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_deep_link::init())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt};
+                // macOS can push a right-aligned window left if positioned at its larger startup size.
+                let mut flags = StateFlags::all();
+                if app.path().app_config_dir().is_ok_and(|dir| dir.join(app.handle().filename()).is_file())
+                    && window.restore_state(StateFlags::SIZE).is_ok()
+                {
+                    flags.remove(StateFlags::SIZE);
+                }
+                let _ = window.restore_state(flags);
+            }
             app.manage(mcp::McpState::default());
             let askpass = askpass::Askpass::start(app.handle().clone())?;
             app.manage(remote::RemoteManager::new(Some(askpass.clone())));
@@ -704,7 +719,7 @@ pub fn run() {
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(window_state.build())
         .invoke_handler(tauri::generate_handler![
             repo_snapshot,
             file_links::take_file_links,

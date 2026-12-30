@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { availableWorktrees, missingDefaultBranch, repositoryTabs, reorderRepositoryTabs, worktreeGroupKey, worktreeLabel } from "../src/worktreeTabs.ts";
+import { availableWorktrees, missingDefaultBranch, repositoryTabs, reorderRepositoryTabs, suggestedWorktreePath, worktreeGroupKey, worktreeLabel } from "../src/worktreeTabs.ts";
 
 const primary = { path: "C:/repos/app", name: "app", repositoryName: "app", branch: "main", commonGitDir: "C:/repos/app/.git", worktrees: [{ path: "C:/repos/app", branch: "main", head: null, bare: false, prunable: false }, { path: "C:/trees/topic", branch: "topic", head: null, bare: false, prunable: false }] };
 const topic = { ...primary, path: "C:/trees/topic", name: "topic", branch: "topic" };
@@ -38,6 +38,13 @@ test("a local default branch stays accessible after another checkout switches aw
     assert.equal(restored[0].branch, name);
     assert.equal(missingDefaultBranch(refs, restored), undefined);
   }
+});
+test("new worktree suggestions skip occupied checkout paths on the same host", () => {
+  const occupied = (path: string) => ({ ...primary.worktrees[1], path });
+  assert.equal(suggestedWorktreePath(primary.path, "master", [occupied("c:\\repos\\APP-master"), occupied("C:/repos/app-master-2")]), "C:/repos/app-master-3");
+  const ssh = "ssh://one/repo";
+  assert.equal(suggestedWorktreePath(ssh, "main", [occupied("ssh://two/repo-main")]), ssh + "-main");
+  assert.equal(suggestedWorktreePath(ssh, "fix/ui", [occupied(ssh + "-fix-ui")]), ssh + "-fix-ui-2");
 });
 test("repository reordering moves all its linked tabs together", () => {
   assert.deepEqual(reorderRepositoryTabs([primary, other, topic], primary.path, 1).map(tab => tab.path), [other.path, primary.path, topic.path]);

@@ -203,6 +203,20 @@ async function main() {
   await page.keyboard.down("Control"); await page.keyboard.press("r"); await page.keyboard.up("Control");
   await page.waitForSelector(`.worktree-tab[title='${topic}']`);
   const topicTree = worktrees.find(tree => tree.path === topic);
+  // A refreshed listing can reveal a branch switch before the inactive tab's snapshot catches up.
+  topicTree.branch = "renamed";
+  await page.keyboard.down("Control"); await page.keyboard.press("r"); await page.keyboard.up("Control");
+  await page.waitForFunction(() => document.querySelector('.worktree-tab[title="C:/trees/topic"] .worktree-name')?.textContent === "renamed");
+  let releaseRename;
+  destinationGate = { path: topic, started: false, promise: new Promise(resolve => { releaseRename = resolve; }) };
+  await page.locator(`.worktree-tab[title='${topic}']`).click();
+  for (let attempt = 0; !destinationGate.started && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(destinationGate.started);
+  assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), primary, "Keep the current checkout visible until the changed tab is ready");
+  destinationGate = null; releaseRename();
+  await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "renamed");
+  await page.locator(`.worktree-tab[title='${primary}']`).click();
+  await waitDiff("main base");
   topicTree.branch = "topic-next";
   topicTree.head = "2".repeat(40);
   await page.locator(`.worktree-tab[title='${topic}']`).click();

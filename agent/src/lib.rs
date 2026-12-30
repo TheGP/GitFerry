@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, OnceLock, Weak,
 };
 
 #[doc(hidden)]
@@ -954,7 +954,7 @@ pub fn snapshot_with(
     )?;
     snapshot.common_git_dir = display_path(&common_git_dir(&root)?);
     snapshot.worktrees = linked_worktrees(&root)?;
-    mark_merged_worktrees(&root, &snapshot.refs, &mut snapshot.worktrees);
+    mark_merged_worktrees(&root, &snapshot.common_git_dir, &snapshot.refs, &mut snapshot.worktrees);
     snapshot.repository_name = snapshot
         .worktrees
         .first()
@@ -1121,7 +1121,24 @@ fn parse_worktrees(output: &str, separator: char) -> Result<Vec<WorktreeEntry>, 
     Ok(entries)
 }
 
-fn mark_merged_worktrees(root: &Path, refs: &[RefEntry], worktrees: &mut [WorktreeEntry]) {
+// Restoring many tabs for one repository starts overlapping snapshots. Share only a
+// running scan: a subsequent refresh must see edits even when no Git ref moved.
+type BadgeScan = OnceLock<HashMap<String, String>>;
+
+fn badge_scan(common_dir: &str, base: &str) -> Arc<BadgeScan> {
+    static SCANS: OnceLock<Mutex<HashMap<(String, String), Weak<BadgeScan>>>> = OnceLock::new();
+    let mut scans = SCANS.get_or_init(Mutex::default).lock().unwrap();
+    scans.retain(|_, scan| scan.strong_count() > 0);
+    let entry = scans.entry((common_dir.to_owned(), base.to_owned())).or_default();
+    if let Some(scan) = entry.upgrade().filter(|scan| scan.get().is_none()) {
+        return scan;
+    }
+    let scan = Arc::new(BadgeScan::new());
+    *entry = Arc::downgrade(&scan);
+    scan
+}
+
+fn mark_merged_worktrees(root: &Path, common_dir: &str, refs: &[RefEntry], worktrees: &mut [WorktreeEntry]) {
     // Match the automatic comparison destination in App.tsx: prefer fetched remote refs.
     let names = ["main", "master", "develop", "trunk"];
     let base = names.iter().find_map(|name| refs.iter().find(|entry|
@@ -1131,10 +1148,23 @@ fn mark_merged_worktrees(root: &Path, refs: &[RefEntry], worktrees: &mut [Worktr
         .or_else(|| names.iter().find_map(|name| refs.iter().find(|entry|
             entry.kind == "branch" && entry.name == *name)));
     let Some(base) = base else { return };
+    let scan = badge_scan(common_dir, &base.target);
+    let clean = scan.get_or_init(|| clean_merged_heads(root, &base.target, worktrees, &names));
+    for tree in worktrees {
+        if !tree.bare && !tree.prunable && !names.contains(&tree.branch.as_str())
+            && tree.head.as_ref().is_some_and(|head| clean.get(&tree.path) == Some(head))
+        {
+            tree.merged_into = Some(base.name.clone());
+        }
+    }
+}
+
+fn clean_merged_heads(root: &Path, base: &str, worktrees: &[WorktreeEntry], names: &[&str]) -> HashMap<String, String> {
+    let mut clean = HashMap::new();
     // One ancestry query covers all named worktrees, including unopened checkouts.
     // Pin the base hash so a concurrent ref update cannot change the meaning of this snapshot.
     let Ok(output) = git(root, &["for-each-ref", "--format=%(objectname)",
-        &format!("--merged={}", base.target), "refs/heads"]) else { return };
+        &format!("--merged={base}"), "refs/heads"]) else { return clean };
     let mut contained: HashSet<String> = text(&output.stdout).lines().map(str::to_owned).collect();
     let mut detached = HashMap::new();
     for tree in worktrees {
@@ -1142,7 +1172,7 @@ fn mark_merged_worktrees(root: &Path, refs: &[RefEntry], worktrees: &mut [Worktr
         let Some(head) = tree.head.as_ref() else { continue };
         if tree.branch == "Detached HEAD" && !contained.contains(head) {
             let included = detached.entry(head.clone()).or_insert_with(||
-                git(root, &["merge-base", "--is-ancestor", head, &base.target]).is_ok());
+                git(root, &["merge-base", "--is-ancestor", head, base]).is_ok());
             if *included { contained.insert(head.clone()); }
         }
         // Check each checkout separately, even when two worktrees share a HEAD.
@@ -1150,9 +1180,10 @@ fn mark_merged_worktrees(root: &Path, refs: &[RefEntry], worktrees: &mut [Worktr
         if contained.contains(head) && git(Path::new(&tree.path), &[
             "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=none",
         ]).is_ok_and(|output| output.stdout.is_empty()) {
-            tree.merged_into = Some(base.name.clone());
+            clean.insert(tree.path.clone(), head.clone());
         }
     }
+    clean
 }
 
 fn gix_snapshot(root: &Path, offset: usize, limit: usize) -> Result<RepoSnapshot, String> {
@@ -3114,7 +3145,19 @@ fn validate_remote(repo: &Path, remote: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod worktree_listing_tests {
-    use super::parse_worktrees;
+    use super::{badge_scan, parse_worktrees};
+    use std::sync::Arc;
+
+    #[test]
+    fn only_overlapping_badge_scans_for_the_same_repository_and_base_are_shared() {
+        let first = badge_scan("app/.git", "abc");
+        let second = badge_scan("app/.git", "abc");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(!Arc::ptr_eq(&first, &badge_scan("clone/.git", "abc")));
+        assert!(!Arc::ptr_eq(&first, &badge_scan("app/.git", "def")));
+        first.set(Default::default()).unwrap();
+        assert!(!Arc::ptr_eq(&first, &badge_scan("app/.git", "abc")));
+    }
 
     #[test]
     fn legacy_paths_preserve_spaces_and_decode_git_quoting() {

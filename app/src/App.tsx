@@ -21,7 +21,7 @@ import { createFileLinkQueue, filePosition, type FileLinkBatch, type ResolvedFil
 import { forgetWindowGrowth, growWindow, shrinkWindow } from "./windowGrow";
 import { highlightRows, repositoryKey, mcpConfiguration, snapshotDiffTarget, fileFromSnapshotDiff, fileRangeRows, type McpRequest, type McpConnection, type FileRange } from "./mcpNavigation";
 import "./App.css";
-import { availableWorktrees, isDefaultBranchWorktree, missingDefaultBranch, repositoryTabs, reorderRepositoryTabs, worktreeGroupKey, worktreeLabel, type Worktree } from "./worktreeTabs";
+import { availableWorktrees, isDefaultBranchWorktree, missingDefaultBranch, repositoryTabs, reorderRepositoryTabs, suggestedWorktreePath, worktreeGroupKey, worktreeLabel, type Worktree } from "./worktreeTabs";
 import { parseRepositoryMetadata, repositoryMetadataCache } from "./worktreeSession";
 
 type Status = { path: string; index: string; worktree: string; worktreeRevision?: string; indexRevision?: string };
@@ -1106,10 +1106,19 @@ function App() {
     if (view?.scrollTop) requestAnimationFrame(() => { if (activePath() === path && commitScroll) { commitScroll.scrollTop = view.scrollTop; setScrollTop(commitScroll.scrollTop); } });
     saveTabs();
   }
+  let worktreeRequest = 0;
   async function activateWorktree(path: string) {
+    const request = ++worktreeRequest;
     const opened = tabs().find(tab => repositoryKey(tab.path) === repositoryKey(path));
-    if (opened) activateTab(opened.path);
-    else await openRepo(path);
+    if (!opened) return openRepo(path);
+    const listed = (repositoryActive(opened) ? selectedWorktrees() : opened.worktrees)?.find(tree => repositoryKey(tree.path) === repositoryKey(path));
+    if (listed && (listed.branch !== opened.branch || listed.head !== opened.head) && !opened.loading && !opened.loadError) {
+      const previous = activePath();
+      const refreshed = await refresh(opened.path);
+      if (request !== worktreeRequest || activePath() !== previous || !tabs().some(tab => tab.path === opened.path)) return;
+      if (!refreshed) { setError(`Could not refresh the worktree at ${path}. Try opening it again.`, "Opening worktree"); return; }
+    }
+    activateTab(opened.path);
   }
   createEffect(() => { tabs(); requestAnimationFrame(updateTabScroll); });
   createEffect(() => { activePath(); requestAnimationFrame(revealActiveTab); });
@@ -2165,7 +2174,8 @@ function App() {
       if (kind === "delete_untracked") return entry.index === "?" && entry.worktree === "?" ? [] : [entry];
       return [entry];
     });
-    setTabs(items => items.map(item => item.path === path ? { ...item, status: next } : item));
+    // Keep the last change until Git confirms a clean checkout and refreshes its merge badge.
+    if (next.length) setTabs(items => items.map(item => item.path === path ? { ...item, status: next } : item));
   }
   async function runAction(operation: Operation, confirmation?: string, repositoryPath?: string) {
     const path = repositoryPath ?? activePath();
@@ -2377,7 +2387,7 @@ function App() {
     openActionDialog({ title: `Open ${branch} in a new worktree`,
       description: "Choose a new folder for this checkout.",
       submitLabel: "Create worktree",
-      fields: [{ key: "folder", label: "Absolute folder path", value: `${primary.slice(sshHost.length).replace(/[\\/]+$/, "")}-${branch.replace(/\//g, "-")}` }],
+      fields: [{ key: "folder", label: "Absolute folder path", value: suggestedWorktreePath(primary, branch, owner.worktrees ?? []).slice(sshHost.length) }],
       onSubmit: ({ folder }) => {
         if (sshHost && !folder.startsWith("/")) { setError("Enter an absolute path on the SSH host.", "Create worktree"); return; }
         void runAction({ kind: "add_worktree", value: { path: sshHost + folder, branch } }, undefined, owner.path);
