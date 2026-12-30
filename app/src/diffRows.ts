@@ -149,6 +149,10 @@ function routeScore(key: Registration, other: Registration, useFallback: boolean
 function bindingWords(value: string): string[] {
   return value.replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1 $2").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
+function memberName(value: string) {
+  return value.slice(value.lastIndexOf(".") + 1);
+}
+const eventLabel = /^(?:event|topic|signal)s?$/i;
 // Apply the same evidence to either slot. Only distinct words can link
 // a key to a callback, but a shared event label can identify the key slot.
 function binding(value: string, alternate: string) {
@@ -157,11 +161,12 @@ function binding(value: string, alternate: string) {
   for (const word of alternatives) {
     if (!words.delete(word)) continue;
     alternatives.delete(word);
-    if (/^(?:event|topic|signal)s?$/.test(word)) event = true;
+    if (eventLabel.test(word)) event = true;
   }
   const dot = value.lastIndexOf(".");
   const qualified = dot > 0 && dot === alternate.lastIndexOf(".") && value.startsWith(alternate.slice(0, dot + 1));
-  return { words, alternatives, event, qualified };
+  const eventGroup = qualified && eventLabel.test(memberName(value.slice(0, dot)));
+  return { words, alternatives, event, qualified, eventGroup };
 }
 function eventScore(key: Registration, other: Registration, useFallback: boolean, name: string, alternative: string) {
   const sameHandler = key.handler && key.handler === other.handler;
@@ -193,30 +198,34 @@ function eventScore(key: Registration, other: Registration, useFallback: boolean
     // Compare the handler names without their namespaces. A shared default
     // (including a numeric string) only suggests a setting with key evidence.
     if (!key.handler || !rival.handler || !identifier.test(key.handler) || !identifier.test(rival.handler)) return 1.75;
-    const handler = key.handler.slice(key.handler.lastIndexOf(".") + 1);
-    const next = rival.handler.slice(rival.handler.lastIndexOf(".") + 1);
+    const handler = memberName(key.handler), next = memberName(rival.handler);
     const words = new Set(bindingWords(handler));
     for (const word of second.words) if (words.has(word)) return 1.75;
     const nextWords = handler === next ? words : new Set(bindingWords(next));
     if (bindingWords(key.first).some(word => words.has(word) && nextWords.has(word))) return 1.25;
-    // Generic validators and value parsers distinguish defaults from scoped
-    // events without relying on the spelling of the key or a numeric code.
-    const valueHandler = /^(?:(?:validate|check)(?:String|Number|Boolean)?|parseInt|parseFloat|Number)$/;
-    if (valueHandler.test(handler) && valueHandler.test(next)) return 1.25;
+    // A numeric default can use a custom parser. Check both callbacks so a
+    // shared error code alone doesn't make a scope look like a setting.
+    const numeric = /^"-?\d+(?:\.\d+)?"$/;
+    const numericDefault = numeric.test(key.path) || numeric.test(rival.path);
+    const valueHandler = (name: string) => /^(?:Number|BigInt|validate|check)$/.test(name)
+      || /^(?:parse|validate|check|to)(?:Int|Integer|Number|Float|Decimal|String|Boolean)$/.test(name)
+      || (numericDefault && /^parse(?:\p{Lu}|$)/u.test(name));
+    if (valueHandler(handler) && valueHandler(next)) return 1.25;
     return keepsFirstPair && first.words.size > new Set(bindingWords(key.path)).size &&
       first.alternatives.size > new Set(bindingWords(rival.path)).size ? 1.25 : 1.75;
   }
   // A callback suffix or its options cannot overrule an explicit event key.
   const quoted = key.first.startsWith('"');
   const keepsSecondPair = sameHandler && !keepsFirstPair;
-  if (!quoted && first.event) return 1.25;
+  // Events.Upload names an event more precisely than EventScope.Admin.
+  if (first.eventGroup !== second.eventGroup) return first.eventGroup ? 1.25 : 1.75;
   for (const word of second.alternatives) if (first.words.has(word)) return 1.25;
   if (keepsSecondPair && key.handler && identifier.test(key.handler)) {
-    // handleUpload and uploadHandler link a callback to its event. A
-    // shared prefix alone (log and logConfig) doesn't establish that link.
-    const handler = bindingWords(key.handler.slice(key.handler.lastIndexOf(".") + 1));
-    const callback = handler.length === 1 || handler.some(word => /^(?:handler|listener|callback)$/.test(word));
-    if (handler.some((word, i) => (i > 0 || callback) && second.words.has(word))) return 1.75;
+    // writeLogOptions extends the callback name. An event can occur
+    // anywhere in a callback name, as in uploadFile or handleUpload.
+    const handler = memberName(key.handler), subject = memberName(key.path);
+    if (handler.startsWith(subject) && /^_?(?:options|opts|config|settings)/i.test(handler.slice(subject.length))) return 1.25;
+    if (bindingWords(handler).some(word => second.words.has(word))) return 1.75;
   }
   if (first.event) return 1.25;
   if (second.event && (!quoted || second.qualified || keepsSecondPair)) return 1.75;

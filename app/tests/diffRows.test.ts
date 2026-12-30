@@ -219,6 +219,8 @@ test("registration identity survives neighboring insertions in either order with
     ['"ready", logEvent, options', '"ready", auditEvent, options', '"closed", logEvent, options'],
     ['"ready", log, logOptions', '"ready", audit, auditOptions', '"closed", log, logOptions'],
     ['"ready", log, logOpts', '"ready", audit, auditOpts', '"closed", log, logOpts'],
+    ['"ready", writeLog, writeLogOptions', '"ready", writeAudit, writeAuditOptions', '"closed", writeLog, writeLogOptions'],
+    ['"ready", logHandler, logHandlerOptions', '"ready", auditHandler, auditHandlerOptions', '"closed", logHandler, logHandlerOptions'],
     ['"ready", handlers.log, logOptions', '"ready", handlers.audit, auditOptions', '"closed", handlers.log, logOptions'],
     ["Events.Open, log, options", "Events.Open, audit, auditOptions", "Events.Close, log, options"],
     ["Events.Open, log, logOptions", "Events.Open, audit, auditOptions", "Events.Close, log, logOptions"],
@@ -247,6 +249,10 @@ test("registration identity survives neighboring insertions in either order with
     ["topics.open, Handlers.log, options", "topics.open, Handlers.audit, options", "topics.close, Handlers.log, options"],
     ["topics.open, handlers.log, options", "topics.open, handlers.audit, options", "topics.close, handlers.log, options"],
     ["scope, Signals.Ready, notify", "newScope, Signals.Ready, notify", "scope, Signals.Closed, notify"],
+    ["EventScope.Admin, Events.Upload, handleUpload", "EventScope.Member, Events.Upload, handleUpload", "EventScope.Admin, Events.Health, handleHealth"],
+    ["EventScope.Admin, Events.Upload, save", "EventScope.Member, Events.Upload, save", "EventScope.Admin, Events.Health, save"],
+    ["Events.Open, handlers.logEvent, logOptions", "Events.Open, handlers.auditEvent, auditOptions", "Events.Close, handlers.logEvent, logOptions"],
+    ["Events.Upload, handlers.writeLog, writeLogOptions", "Events.Upload, handlers.audit, auditOptions", "Events.Health, handlers.writeLog, writeLogOptions"],
     ["group, signals.ready, notify", "newGroup, signals.ready, notify", "group, signals.closed, notify"],
     ["scopes.user, Events.UserCreated, create", "scopes.system, Events.UserCreated, create", "scopes.user, Events.UserDeleted, cleanup"],
     ["Events.Public, fallback, options", "Events.Public, publish, options", "Events.Private, fallback, options"],
@@ -265,6 +271,7 @@ test("registration identity survives neighboring insertions in either order with
     ['"public", "404", report', '"private", "404", report', '"public", "500", report', "errors"],
     ['"team-admin", "404", report', '"team-member", "404", report', '"team-admin", "500", report', "errors"],
     ['"teamAdmin", "404", report', '"teamMember", "404", report', '"teamAdmin", "500", report', "errors"],
+    ['"teamAdmin", "404", reportNumber', '"teamMember", "404", reportNumber', '"teamAdmin", "500", reportNumber', "errors"],
     ['"locale", "en", isLocale', '"locale", "fr", isLocale', '"language", "en", isLanguage', "settings"],
     ['"locale", "en", isLocale', '"locale", "fr", isLocale', '"language", "en", isLanguage', "prefs"],
     ['"locale", "en", v => locales.has(v)', '"locale", "fr", v => locales.has(v)', '"language", "en", v => languages.has(v)', "settings"],
@@ -277,8 +284,9 @@ test("registration identity survives neighboring insertions in either order with
     ['"minSize", "10", validateNumber', '"minSize", "20", validateNumber', '"maxSize", "10", validateNumber'],
     ['"min-size", "10", validateNumber', '"min-size", "20", validateNumber', '"max-size", "10", validateNumber'],
     ['"min-size", "10", parseInt', '"min-size", "20", parseInt', '"max-size", "10", parseInt', "settings"],
+    ['"minSize", "10", parseBytes', '"minSize", "auto", parseBytes', '"maxSize", "10", parseBytes', "settings"],
     ['"cacheSize", "10", validateNumber', '"cacheSize", "20", validateNumber', '"cacheLimit", "10", validateNumber'],
-    ...["parseInt", "Number"].map(parser => [
+    ...["parseInt", "Number", "BigInt", "parseNumber", "validateInteger"].map(parser => [
       `"minSize", "10", ${parser}`, `"minSize", "20", ${parser}`, `"maxSize", "10", ${parser}`, "settings",
     ]),
     ['"minScale", "1.5", parseFloat', '"minScale", "2.5", parseFloat', '"maxScale", "1.5", parseFloat'],
@@ -314,6 +322,9 @@ test("registration identity survives neighboring insertions in either order with
     ['"team", Events.Upload, save', '"project", Events.Upload, save', '"team", Events.Health, ping'],
     ['"team", events.upload, handleUpload', '"project", events.upload, handleUpload', '"team", events.health, handleHealth'],
     ['"team", stream.upload, handleUpload', '"project", stream.upload, handleUpload', '"team", stream.health, handleHealth'],
+    ['"team", stream.upload, uploadFile', '"project", stream.upload, uploadFile', '"team", stream.health, checkHealth'],
+    ['"team", stream.upload, handleUploadWithOptions', '"project", stream.upload, handleUploadWithOptions', '"team", stream.health, handleHealth'],
+    ['"team", stream.write, writeLog', '"project", stream.write, writeLog', '"team", stream.audit, auditLog'],
     ['"team", stream.options, handleOptions', '"project", stream.options, handleOptions', '"team", stream.health, handleHealth'],
     ...[["team", "project"], ["event-admin", "event-member"], ["topic-admin", "topic-member"]].flatMap(([scope, moved]) =>
       [["handleUpload", "handleHealth"], ["uploadHandler", "healthHandler"], ["uploadListener", "healthListener"], ["handleUploadV2", "handleHealthV2"]]
