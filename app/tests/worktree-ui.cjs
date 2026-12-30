@@ -33,7 +33,7 @@ const checkouts = [];
 let showBranchRefs = false;
 let showSidebarRefs = true;
 let showMaster = false;
-let destinationGate = null, failNextSnapshot = null;
+let failNextSnapshot = null;
 
 async function main() {
   const app = path.resolve(__dirname, "..");
@@ -83,11 +83,6 @@ async function main() {
       if (releaseSnapshots) await releaseSnapshots.promise;
       if (failNextSnapshot === args.path) { failNextSnapshot = null; throw new Error("Cannot open repository path: The system cannot find the file specified. (os error 2)"); }
       const result = snapshot(args.path);
-      if (destinationGate?.path === args.path) {
-        result.worktrees = structuredClone(result.worktrees);
-        destinationGate.started = true;
-        await destinationGate.promise;
-      }
       if (showSidebarRefs) result.refs = [
         { name: "feature/nested/topic", kind: "branch", target: "1".repeat(40), isHead: true },
         { name: "feature/other", kind: "branch", target: "1".repeat(40), isHead: false },
@@ -126,6 +121,8 @@ async function main() {
     Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { window.__copiedText = text; } } });
     window.__callbacks = new Map(); window.__events = {}; window.__nextCallback = 0;
     window.__mcpWaiters = new Map();
+    window.__hold = JSON.parse(sessionStorage.getItem("holdOnReload"));
+    sessionStorage.removeItem("holdOnReload");
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
@@ -135,9 +132,13 @@ async function main() {
         if (command === "plugin:event|listen") { window.__events[args.event] = window.__callbacks.get(args.handler); return args.handler; }
         if (command === "mcp_request_active") return window.__mcpWaiters.has(args.id);
         if (command === "mcp_reply") { window.__mcpWaiters.get(args.id)?.(args); window.__mcpWaiters.delete(args.id); return; }
-        const result = await window.__testInvoke(command, args);
-        if (command === "repo_snapshot" && result.branch === "renamed") window.__oldSnapshotReturned = true;
-        return result;
+        const hold = window.__hold;
+        if (hold && !hold.started && hold.command === command && hold.path === args.path) {
+          hold.started = true;
+          try { return await window.__testInvoke(command, args); }
+          finally { await new Promise(resolve => { hold.release = resolve; }); }
+        }
+        return window.__testInvoke(command, args);
       },
     };
     if (!localStorage.getItem("worktree-test-initialized")) {
@@ -148,6 +149,16 @@ async function main() {
     }
   }, { primary, topic, unopened, independent });
   await page.goto(url);
+  const holdReply = (command, path, onReload = false) => page.evaluate((command, path, onReload) => {
+    if (onReload) sessionStorage.setItem("holdOnReload", JSON.stringify({ command, path }));
+    else window.__hold = { command, path };
+  }, command, path, onReload);
+  const waitHeld = () => page.waitForFunction(() => Boolean(window.__hold?.release));
+  const releaseReply = () => page.evaluate(() => {
+    window.__hold.release();
+    window.__hold = null;
+    return new Promise(resolve => requestAnimationFrame(() => resolve()));
+  });
   await page.waitForFunction(() => document.querySelectorAll(".repo-tab").length === 2 && document.querySelectorAll(".worktree-tab").length === 3);
   assert.equal(await page.$eval(".worktree-tab.active", button => button.title), topic);
   assert.deepEqual(await page.$$eval(".repo-tab .tab-name", spans => spans.map(span => span.textContent)), ["app", "app"]);
@@ -217,18 +228,14 @@ async function main() {
   topicTree.branch = "renamed";
   await page.keyboard.down("Control"); await page.keyboard.press("r"); await page.keyboard.up("Control");
   await page.waitForFunction(() => document.querySelector('.worktree-tab[title="C:/trees/topic"] .worktree-name')?.textContent === "renamed");
-  let releaseRename;
-  destinationGate = { path: topic, started: false, promise: new Promise(resolve => { releaseRename = resolve; }) };
+  await holdReply("repo_snapshot", topic);
   await page.locator(`.worktree-tab[title='${topic}']`).click();
-  for (let attempt = 0; !destinationGate.started && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.ok(destinationGate.started);
+  await waitHeld();
   assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), primary, "Keep the current checkout visible until the changed tab is ready");
-  destinationGate = null;
   topicTree.branch = "renamed-again";
   await page.locator(`.worktree-tab[title='${topic}']`).click();
   await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "renamed-again");
-  releaseRename();
-  await page.waitForFunction(() => window.__oldSnapshotReturned);
+  await releaseReply();
   assert.equal(await page.$eval(".branch-chip", chip => chip.title), "renamed-again", "An older response cannot replace the latest branch");
   assert.equal(await page.$eval(".worktree-tab.active .worktree-name", tab => tab.textContent), "renamed-again");
   await page.locator(`.worktree-tab[title='${primary}']`).click();
@@ -445,6 +452,29 @@ async function main() {
   topicStatus = [];
   await page.keyboard.down("Control"); await page.keyboard.press("r"); await page.keyboard.up("Control");
   await page.waitForFunction(() => document.querySelectorAll(".worktree-merged").length === 1);
+  topicTree.mergedInto = null;
+  await holdReply("repo_snapshot", primary, true);
+  await page.reload();
+  await waitHeld();
+  await page.waitForFunction(() => document.querySelector(".repo-tab.active:not(.loading)") && document.querySelector(".branch-chip")?.title === "topic" && !document.querySelector(".worktree-merged"));
+  topicTree.mergedInto = "origin/main";
+  await refresh();
+  await page.waitForSelector(".worktree-merged");
+  await releaseReply();
+  assert.ok(await page.$(".worktree-merged"), "A late sibling restore cannot erase a refreshed badge");
+
+  await holdReply("repo_snapshot", topic);
+  topicTree.branch = "older";
+  await refresh();
+  await waitHeld();
+  topicTree.branch = "newer";
+  await refresh();
+  await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "newer");
+  await releaseReply();
+  assert.equal(await page.$eval(".branch-chip", chip => chip.title), "newer", "A late manual refresh cannot replace newer branch data");
+  topicTree.branch = "topic";
+  await refresh();
+  await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "topic");
   const beforeTabs = await page.evaluate(() => localStorage.getItem("gitferry.openTabs"));
   const destination = await page.$eval(".worktree-tab:last-child", button => { const rect = button.getBoundingClientRect(); return { x: rect.x + 5, y: rect.y + rect.height / 2 }; });
   const source = await page.$eval(".worktree-tab:nth-child(2)", button => { const rect = button.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }; });
@@ -490,6 +520,18 @@ async function main() {
   await page.waitForFunction(() => document.querySelectorAll(".repo-tab").length === 2 && document.querySelector(".worktree-tab.active")?.title === "C:/trees/unopened");
   await page.waitForFunction(() => !document.querySelector(".repo-tab.loading"));
   await page.waitForFunction(() => document.querySelectorAll(".worktree-merged").length === 1);
+  // Interrupt the second missing-checkout check with a fresh, complete listing.
+  const openBefore = await page.evaluate(() => localStorage.getItem("gitferry.openTabs"));
+  const complete = worktrees.slice();
+  worktrees.splice(0, worktrees.length, complete.find(tree => tree.path === unopened));
+  await holdReply("repo_state", topic);
+  await refresh();
+  await waitHeld();
+  worktrees.splice(0, worktrees.length, ...complete);
+  await refresh();
+  await page.waitForSelector(".worktree-merged");
+  await releaseReply();
+  assert.equal(await page.evaluate(() => localStorage.getItem("gitferry.openTabs")), openBefore, "Canceled reconciliation must not close either checkout");
   const screenshot = path.join(os.tmpdir(), "gitferry-worktree-tabs.png");
   await page.screenshot({ path: screenshot });
   await page.click(`.worktree-tab[title='${primary}']`, { button: "right" });
@@ -586,15 +628,13 @@ async function main() {
   assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), external);
   assert.equal(await page.$(".repo-startup"), null, "A missing destination must not invalidate the healthy source checkout");
   await page.locator("button[title='Dismiss error']").click();
-  let releaseDestination;
-  destinationGate = { path: primary, started: false, promise: new Promise(resolve => { releaseDestination = resolve; }) };
+  await holdReply("repo_snapshot", primary);
   await page.locator(".branch-chip").click();
   await page.locator(".branch-menu-row > button:first-child::-p-text(main)").click();
-  for (let attempt = 0; !destinationGate.started && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.equal(destinationGate.started, true);
+  await waitHeld();
   await page.locator(".repo-tab:nth-child(2) .tab-main").click();
   await page.waitForFunction(() => localStorage.getItem("gitferry.activeTab") === "C:/elsewhere/app");
-  destinationGate = null; releaseDestination();
+  await releaseReply();
   await page.waitForFunction(() => !document.querySelector(".statusbar")?.textContent.includes("Switching branch"));
   assert.equal(await page.evaluate(() => localStorage.getItem("gitferry.activeTab")), independent, "Delayed branch navigation cannot override the user's new repository selection");
   await page.locator(".repo-tab:first-child .tab-main").click();
@@ -651,6 +691,12 @@ async function main() {
   await refresh();
   await page.waitForSelector(".worktree-tabbar > .worktree-shortcut:first-child");
   assert.equal(await page.$eval(".worktree-shortcut", tab => tab.textContent.trim()), "master");
+  await holdReply("suggest_worktree_path", primary);
+  await page.locator(".worktree-shortcut").click();
+  await waitHeld();
+  await page.keyboard.press("Escape");
+  await releaseReply();
+  assert.equal(await page.$(".action-dialog"), null, "Escape cancels a pending folder suggestion");
   await page.locator(".worktree-shortcut").click();
   await page.waitForSelector(".action-dialog");
   assert.match(await page.$eval(".action-dialog", dialog => dialog.textContent), /Open master in a new worktree/);

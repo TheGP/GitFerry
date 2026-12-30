@@ -1391,14 +1391,25 @@ function App() {
     localStorage.setItem(manualWorktreeOrderKey, JSON.stringify([...manualWorktreeOrder()]));
     localStorage.setItem(worktreeMetadataKey, JSON.stringify(repositoryMetadataCache(tabs(), parseRepositoryMetadata(localStorage.getItem(worktreeMetadataKey)))));
   }
+  let snapshotVersion = 0;
+  const pendingRefresh = new Map<string, number>();
+  const latestListings = new Map<string, { version: number; trees: Worktree[] }>();
+  // A late sibling snapshot still owns its checkout history, but not the shared listing.
+  function keepLatestListing(snapshot: Repo, version: number) {
+    const latest = latestListings.get(worktreeGroupKey(snapshot));
+    if (latest && latest.version > version) snapshot.worktrees = latest.trees;
+  }
   async function restoreRepo(path: string, restoring = false) {
+    const version = ++snapshotVersion;
     try {
       const result = await invoke<Repo>("repo_snapshot", { path, offset: 0, restoring });
+      if (!tabs().some(tab => tab.path === path && tab.loading)) return;
+      keepLatestListing(result, version);
       batch(() => {
         setTabs(current => current.map(item => item.path === path && item.loading ? result : item));
         if (activePath() === path) setActivePath(result.path);
       });
-      await reconcileWorktrees(result);
+      await reconcileWorktrees(result, version);
       saveTabs();
     } catch (cause) {
       setTabs(current => current.map(item => item.path === path && item.loading
@@ -1448,13 +1459,17 @@ function App() {
     const path = await open({ directory: true, multiple: false, title: "Open a Git repository" });
     if (typeof path === "string") await openRepo(path);
   }
-  async function refresh(path = activePath(), stillCurrent = () => true) {
+  async function refresh(path = activePath(), navigationCurrent = () => true) {
     if (!isTauri()) return false;
     const current = tabs().find(item => item.path === path);
     if (!path || !current || current.loading || current.loadError) return false;
+    const version = ++snapshotVersion;
+    pendingRefresh.set(path, version);
+    const stillCurrent = () => pendingRefresh.get(path) === version && navigationCurrent();
     try {
       const update = await invoke<Repo>("repo_snapshot", { path, offset: 0 });
       if (!stillCurrent()) return false;
+      keepLatestListing(update, version);
       preserveDiffScroll(activePath() === path ? detailsScroll : undefined, () => setTabs(current => current.map(item => {
         if (item.path !== path) return item;
         const overlap = item.commits.findIndex(commit => commit.hash === update.commits[update.commits.length - 1]?.hash);
@@ -1462,12 +1477,14 @@ function App() {
       })));
       if (activePath() === path) setError("");
       refreshWorkingDiff(path);
-      await reconcileWorktrees(update, stillCurrent);
+      await reconcileWorktrees(update, version, stillCurrent);
       return true;
     } catch (cause) {
       if (!stillCurrent()) return false;
       if (!await recoverMissingWorktree(path, cause) && activePath() === path) setError(String(cause), "Refreshing repository");
       return false;
+    } finally {
+      if (pendingRefresh.get(path) === version) pendingRefresh.delete(path);
     }
   }
   async function recoverMissingWorktree(path: string, cause: unknown): Promise<boolean> {
@@ -3014,6 +3031,9 @@ function App() {
     // The editor stays open for the other tabs, empty.
     if (editing?.repo === path) setSideEditor({ ...editing, repo: "", path: "", commit: undefined, marks: null });
     const next = tabs().filter(item => item.path !== path);
+    pendingRefresh.delete(path);
+    const closing = tabs().find(tab => tab.path === path);
+    if (closing && !next.some(tab => worktreeGroupKey(tab) === worktreeGroupKey(closing))) latestListings.delete(worktreeGroupKey(closing));
     batch(() => {
       setTabs(next);
       setMcpHighlights(marks => marks.filter(mark => mark.repo !== path));
@@ -3047,18 +3067,25 @@ function App() {
         : `Delete this checkout folder: ${tree.path}\n${tree.branch === "Detached HEAD" ? "The commits must be reachable from an existing branch or tag." : "The branch is kept."} Worktrees with uncommitted changes or locks cannot be removed.`,
       submitLabel: tree.prunable ? "Forget stale worktree" : "Remove worktree", danger: true, fields: [], onSubmit: () => void removeWorktree(owner, tree) });
   }
-  async function reconcileWorktrees(current: Repo, stillCurrent = () => true) {
+  async function reconcileWorktrees(current: Repo, version = ++snapshotVersion, stillCurrent = () => true) {
     if (!current.commonGitDir || !current.worktrees?.length) return;
     const group = worktreeGroupKey(current);
+    if ((latestListings.get(group)?.version ?? 0) > version) return;
+    latestListings.set(group, { version, trees: current.worktrees });
     const registered = new Set(current.worktrees.map(tree => repositoryKey(tree.path)));
     const stale = tabs().filter(tab => worktreeGroupKey(tab) === group && !registered.has(repositoryKey(tab.path)));
-    const closed = new Set<string>();
+    const missingTabs: Repo[] = [];
     for (const tab of stale) {
       // A snapshot may race a newly created worktree. Close only a checkout confirmed missing,
       // not a live tab omitted by an older listing or a temporary permission/connection error.
       const missing = await invoke<RepoState>("repo_state", { path: tab.path }).then(() => false, isMissingRepository);
-      if (!stillCurrent()) return;
-      if (!missing) continue;
+      if (!stillCurrent() || latestListings.get(group)?.version !== version) return;
+      if (missing) missingTabs.push(tab);
+    }
+    // Finish all asynchronous checks before closing any tabs or changing saved state.
+    const closed = new Set<string>();
+    for (const tab of missingTabs) {
+      if (!tabs().includes(tab)) continue;
       const draft = fileDraft(), editing = sideEditor();
       if (draft?.repo === tab.path && draft.text !== draft.original || editing?.repo === tab.path && sideEditorDirty()) continue;
       if (activePath() === tab.path) activateTab(current.path);
@@ -3320,6 +3347,7 @@ function App() {
     const focus = () => void refreshState();
     const visibility = () => { if (document.visibilityState === "visible") void refreshState(); };
     const keys = (event: KeyboardEvent) => {
+      if (event.key === "Escape") folderRequest++;
       if (event.key === "Escape" && sshPrompt()) { answerSshPrompt(null); return; }
       if (event.key === "Escape") { setPaletteOpen(false); setShowOpen(false); setShowSettings(false); setActionDialog(null); closeFileFinder(); setRebasePlan(null); setBranchMenu(false); setTabListOpen(false); setRefMenu(null); setFileMenu(null); setWorktreeMenu(null); setPushMenu(false); setPullMenu(false); setMoreMenu(false); setStashMenu(false); setErrorDetails(false); return; }
       const target = event.target instanceof Element ? event.target : null;
