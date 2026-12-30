@@ -371,13 +371,23 @@ test("registration identity survives neighboring insertions in either order with
 
 test("registration navigation follows the edited argument with or without an unchanged neighbor", () => {
   for (const [receiver, neighbor, original, edited, extra] of [
-    ["settings", '"chunkSize", "25", parseBytes', '"cacheSize", "10", parseBytes', '"cacheSize", "20", parseBytes', '"cacheLimit", "10", parseBytes'],
+    ...["settings", "flags", "env", "cli.options", "registry"].map(receiver =>
+      [receiver, '"chunkSize", "25", parseBytes', '"cacheSize", "10", parseBytes', '"cacheSize", "20", parseBytes', '"cacheLimit", "10", parseBytes']),
+    ["flags", '"maxSize", "30", parseBytes', '"minSize", "10", parseBytes', '"minSize", "auto", parseBytes', '"maxSize", "10", parseBytes'],
+    ["settings", '"interval", "30", parseDuration', '"delay", "10", parseDuration', '"delay", "20", parseDuration', '"timeout", "10", parseDuration'],
+    ["flags", '"chunkSize", "128", parseBytes', '"cacheSize", "256", parseBytes', '"cacheSize", "512", parseBytes', '"cacheLimit", "256", parseBytes'],
+    ["config.errors", '"guest", "403", parseError', '"public", "404", parseError', '"private", "404", parseError', '"public", "500", parseError'],
     ["errors", '"guest", "403", parseError', '"public", "404", parseError', '"private", "404", parseError', '"public", "500", parseError'],
     ["errors", '"api-guest", "404", parseError', '"api-admin", "404", parseError', '"api-member", "404", parseError', '"api-admin", "500", parseError'],
     ["errors", '"guest", "404", parseNotFound', '"public", "404", parseNotFound', '"private", "404", parseNotFound', '"public", "default", parseFallback'],
     ["settings", '"cache-limit", "10", parseBytes', '"cache-size", "10", parseBytes', '"cache-size", "auto", parseBytes', '"cache-max", "10", parseBytes'],
     ["bus", "EventScope.Guest, uploadEvent, handleUpload", "EventScope.Admin, uploadEvent, handleUpload", "EventScope.Member, uploadEvent, handleUpload", "EventScope.Admin, healthEvent, handleHealth"],
     ["bus", "EVENT_SCOPE_GUEST, EVENT_UPLOAD, handleUpload", "EVENT_SCOPE_ADMIN, EVENT_UPLOAD, handleUpload", "EVENT_SCOPE_MEMBER, EVENT_UPLOAD, handleUpload", "EVENT_SCOPE_ADMIN, EVENT_HEALTH, handleHealth"],
+    ["bus", "scopeRenamedEvent, log, options", "scopeAddedEvent, log, options", "scopeAddedEvent, audit, debugOptions", "scopeRemovedEvent, log, options"],
+    ["bus", "guestEventScope, upload, uploadHandler", "teamEventScope, upload, uploadHandler", "projectEventScope, upload, uploadHandler", "teamEventScope, download, downloadHandler"],
+    ["bus", "EVENT_SCOPE_RENAMED, log, options", "EVENT_SCOPE_ADDED, log, options", "EVENT_SCOPE_ADDED, audit, debugOptions", "EVENT_SCOPE_REMOVED, log, options"],
+    ["bus", "EventChannel.Guest, stream.upload, handleUpload", "EventChannel.Admin, stream.upload, handleUpload", "EventChannel.Member, stream.upload, handleUpload", "EventChannel.Admin, stream.health, handleHealth"],
+    ["bus", "Events.Log, handlers.log, options", "Events.Open, handlers.log, options", "Events.Open, handlers.audit, debugOptions", "Events.Close, handlers.log, options"],
     ["bus", "EVENT_LOGIN, trace, debugOptions", "EVENT_OPEN, log, options", "EVENT_OPEN, audit, debugOptions", "EVENT_CLOSE, log, options"],
     ["bus", "guest, EVENT_LOGIN, trace", "team, EVENT_OPEN, log", "project, EVENT_OPEN, log", "team, EVENT_CLOSE, audit"],
     ["bus", '"idle", handlers.trace, traceConfiguration', '"ready", handlers.log, logConfiguration', '"ready", handlers.audit, auditConfiguration', '"closed", handlers.log, logConfiguration'],
@@ -389,6 +399,7 @@ test("registration navigation follows the edited argument with or without an unc
     ["bus", '"guest", upload, uploadHandlerV2', '"team", upload, uploadHandlerV2', '"project", upload, uploadHandlerV2', '"team", download, downloadHandlerV2'],
     ["bus", '"guest", upload, uploadFile', '"team", upload, uploadFile', '"project", upload, uploadFile', '"team", download, downloadFile'],
     ["bus", '"guest", stream.load, loadConfigHandler', '"team", stream.load, loadConfigHandler', '"project", stream.load, loadConfigHandler', '"team", stream.health, healthHandler'],
+    ["bus", '"guest", stream.save, saveSettings', '"team", stream.save, saveSettings', '"project", stream.save, saveSettings', '"team", stream.health, handleHealth'],
   ]) {
     const call = (args: string) => `${receiver}.register(${args});`;
     for (const prefix of [[], [call(neighbor)]]) {
@@ -400,14 +411,13 @@ test("registration navigation follows the edited argument with or without an unc
 });
 
 test("adjacent scopes disambiguate callbacks in drafts and Git context lines", () => {
-  const old = 'bus.register("team", upload, send);';
-  const edited = 'bus.register("project", upload, send);';
+  const upload = (scope: string, callback: string) => `bus.register("${scope}", upload, ${callback});`;
   const extra = 'bus.register("team", download, receive);';
-  const neighbor = 'bus.register("guest", upload, send);';
   const unrelated = 'other.register("guest", log, trace);';
   checkNavigation([unrelated, 'bus.register("ready", log, trace);'],
     [unrelated, 'bus.register("closed", log, trace);', 'bus.register("ready", audit, record);'], [2], [3]);
-  for (const above of [true, false]) {
+  for (const callback of ["send", "configHandler", "handleSettingsChange", "applySettings"]) for (const above of [true, false]) {
+    const old = upload("team", callback), edited = upload("project", callback), neighbor = upload("guest", callback);
     const left = above ? [neighbor] : [], right = above ? [] : [neighbor];
     const line = left.length + 1;
     for (const added of [[extra, edited], [edited, extra]]) {
