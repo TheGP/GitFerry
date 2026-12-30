@@ -153,15 +153,16 @@ function memberName(value: string) {
   return value.slice(value.lastIndexOf(".") + 1);
 }
 const eventLabel = /^(?:event|topic|signal)s?$/i;
+const optionLabel = /^(?:options|opts|config|configuration|settings|level|context|format|params)$/;
 // Apply the same evidence to either slot. Only distinct words can link
 // a key to a callback, but a shared event label can identify the key slot.
 function binding(value: string, alternate: string) {
   const words = new Set(bindingWords(value)), alternatives = new Set(bindingWords(alternate));
-  let event = false, related = false;
+  let event = false, scope = false;
   for (const word of alternatives) {
     if (!words.delete(word)) continue;
     alternatives.delete(word);
-    related = true;
+    if (word === "scope" || word === "scopes") scope = true;
     if (eventLabel.test(word)) event = true;
   }
   // Dots and event labels inside string literals don't identify namespaces.
@@ -169,7 +170,7 @@ function binding(value: string, alternate: string) {
   const dot = literal ? -1 : value.lastIndexOf(".");
   const qualified = dot > 0 && dot === alternate.lastIndexOf(".") && value.startsWith(alternate.slice(0, dot + 1));
   const eventGroup = qualified && eventLabel.test(bindingWords(value.slice(0, dot)).pop() ?? "");
-  return { words, alternatives, event: event && !literal, qualified, eventGroup, related };
+  return { words, alternatives, event: event && !literal && !scope, qualified, eventGroup };
 }
 function registration(line: string, name: string) {
   const call = statement.exec(line);
@@ -210,16 +211,14 @@ function eventScore(key: Registration, other: Registration, useFallback: boolean
     for (const word of second.words) if (words.has(word)) return 1.75;
     const nextWords = handler === next ? words : new Set(bindingWords(next));
     if (bindingWords(key.first).some(word => words.has(word) && nextWords.has(word))) return 1.25;
-    // Settings and scoped response codes both use parsers. Look for related
-    // keys in either position, including cacheSize/cacheLimit and minSize/maxSize.
-    const numeric = /^"-?\d+(?:\.\d+)?"$/;
-    if (words.has("parse") && nextWords.has("parse")) {
-      const before = numeric.test(key.path), after = numeric.test(rival.path);
-      if (before !== after || (before && (bindingWords(name).includes("settings") || (keepsFirstPair && first.related)))) return 1.25;
-    }
     const valueHandler = (name: string) => /^(?:Number|BigInt|validate|check)$/.test(name)
       || /^(?:parse|validate|check|to)(?:Int|Integer|Number|Float|Decimal|String|Boolean)$/.test(name);
     if (valueHandler(handler) && valueHandler(next)) return 1.25;
+    // A common scope prefix and a numeric response code can look like a parsed default.
+    const numeric = /^"-?\d+(?:\.\d+)?"$/;
+    if (words.has("parse") && nextWords.has("parse") && (numeric.test(key.path) || numeric.test(rival.path))) {
+      return bindingWords(name).some(word => /^(?:settings|preferences|prefs|config|configuration)$/.test(word)) ? 1.25 : 1.75;
+    }
     return keepsFirstPair && first.words.size > new Set(bindingWords(key.path)).size &&
       first.alternatives.size > new Set(bindingWords(rival.path)).size ? 1.25 : 1.75;
   }
@@ -228,27 +227,23 @@ function eventScore(key: Registration, other: Registration, useFallback: boolean
   const keepsSecondPair = sameHandler && !keepsFirstPair;
   // Events.Upload names an event more precisely than EventScope.Admin.
   if (first.eventGroup !== second.eventGroup) return first.eventGroup ? 1.25 : 1.75;
-  if (first.event && !second.qualified) return 1.25;
+  if (first.event) return 1.25;
   for (const word of second.alternatives) if (first.words.has(word)) return 1.25;
   if (keepsSecondPair && key.handler && identifier.test(key.handler)) {
     // writeLogOptions extends the callback name. An event can occur
     // anywhere in a callback name, as in uploadFile or handleUpload.
     const handler = memberName(key.handler), subject = memberName(key.path);
-    const suffix = handler.startsWith(subject) ? handler.slice(subject.length) : "";
-    const callback = bindingWords(suffix).some(word => word === "handler" || word === "listener" || word === "callback");
-    const parallel = suffix && rival.handler && memberName(rival.handler) === memberName(rival.path) + suffix;
-    if (parallel && first.event) return 1.25;
-    const option = /^_?(?:options|opts|config|settings|level$|context$)/i.test(suffix);
-    if (!callback && option && (parallel || !second.qualified)) return 1.25;
-    // An unchanged call can establish a scope/event pair even when the
-    // callback name doesn't mention the event.
-    if (bindingWords(handler).some(word => second.words.has(word))) return 1.75;
-    if (quoted && !second.event && context?.some(line => {
+    const suffix = handler.startsWith(subject) ? bindingWords(handler.slice(subject.length)) : [];
+    if (suffix.length && optionLabel.test(suffix[0]) && !suffix.some(word => /^(?:handler|listener|callback)$/.test(word))) return 1.25;
+    const words = bindingWords(handler);
+    if (words.some(word => second.words.has(word))) return 1.75;
+    // Listeners can share options across events. Only use neighboring calls
+    // to resolve a callback whose name gives no stronger evidence.
+    if (quoted && !second.event && !words.some(word => optionLabel.test(word)) && context?.some(line => {
       const neighbor = registration(line, name);
       return neighbor && neighbor.first !== key.first && neighbor.path === key.path && neighbor.handler === key.handler;
     })) return 1.75;
   }
-  if (first.event) return 1.25;
   if (second.event && (!quoted || second.qualified || keepsSecondPair)) return 1.75;
   if (quoted) return 1.25;
   if (first.qualified !== second.qualified) return first.qualified ? 1.25 : 1.75;

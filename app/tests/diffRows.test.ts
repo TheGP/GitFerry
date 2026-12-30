@@ -373,9 +373,18 @@ test("registration navigation follows the edited argument with or without an unc
   for (const [receiver, neighbor, original, edited, extra] of [
     ["settings", '"chunkSize", "25", parseBytes', '"cacheSize", "10", parseBytes', '"cacheSize", "20", parseBytes', '"cacheLimit", "10", parseBytes'],
     ["errors", '"guest", "403", parseError', '"public", "404", parseError', '"private", "404", parseError', '"public", "500", parseError'],
+    ["errors", '"api-guest", "404", parseError', '"api-admin", "404", parseError', '"api-member", "404", parseError', '"api-admin", "500", parseError'],
+    ["errors", '"guest", "404", parseNotFound', '"public", "404", parseNotFound', '"private", "404", parseNotFound', '"public", "default", parseFallback'],
+    ["settings", '"cache-limit", "10", parseBytes', '"cache-size", "10", parseBytes', '"cache-size", "auto", parseBytes', '"cache-max", "10", parseBytes'],
+    ["bus", "EventScope.Guest, uploadEvent, handleUpload", "EventScope.Admin, uploadEvent, handleUpload", "EventScope.Member, uploadEvent, handleUpload", "EventScope.Admin, healthEvent, handleHealth"],
+    ["bus", "EVENT_SCOPE_GUEST, EVENT_UPLOAD, handleUpload", "EVENT_SCOPE_ADMIN, EVENT_UPLOAD, handleUpload", "EVENT_SCOPE_MEMBER, EVENT_UPLOAD, handleUpload", "EVENT_SCOPE_ADMIN, EVENT_HEALTH, handleHealth"],
     ["bus", "EVENT_LOGIN, trace, debugOptions", "EVENT_OPEN, log, options", "EVENT_OPEN, audit, debugOptions", "EVENT_CLOSE, log, options"],
     ["bus", "guest, EVENT_LOGIN, trace", "team, EVENT_OPEN, log", "project, EVENT_OPEN, log", "team, EVENT_CLOSE, audit"],
     ["bus", '"idle", handlers.trace, traceConfiguration', '"ready", handlers.log, logConfiguration', '"ready", handlers.audit, auditConfiguration', '"closed", handlers.log, logConfiguration'],
+    ["bus", '"idle", handlers.log, logOptions', '"ready", handlers.log, logOptions', '"ready", handlers.audit, debugOptions', '"closed", handlers.log, logOptions'],
+    ["bus", '"idle", listeners.log, listenerOptions', '"ready", listeners.log, listenerOptions', '"ready", listeners.audit, captureOptions', '"closed", listeners.log, listenerOptions'],
+    ["bus", '"idle", log, options', '"ready", log, options', '"ready", audit, debugOptions', '"closed", log, options'],
+    ["bus", '"idle", log, logFormat', '"ready", log, logFormat', '"ready", audit, auditFormat', '"closed", log, logFormat'],
     ["bus", '"idle", trace, traceOptionsDefault', '"ready", log, logOptionsDefault', '"ready", audit, auditOptionsDefault', '"closed", log, logOptionsDefault'],
     ["bus", '"guest", upload, uploadHandlerV2', '"team", upload, uploadHandlerV2', '"project", upload, uploadHandlerV2', '"team", download, downloadHandlerV2'],
     ["bus", '"guest", upload, uploadFile', '"team", upload, uploadFile', '"project", upload, uploadFile', '"team", download, downloadFile'],
@@ -395,9 +404,9 @@ test("adjacent scopes disambiguate callbacks in drafts and Git context lines", (
   const edited = 'bus.register("project", upload, send);';
   const extra = 'bus.register("team", download, receive);';
   const neighbor = 'bus.register("guest", upload, send);';
-  const unrelated = 'other.register("guest", log, options);';
-  checkNavigation([unrelated, 'bus.register("ready", log, options);'],
-    [unrelated, 'bus.register("closed", log, options);', 'bus.register("ready", audit, debugOptions);'], [2], [3]);
+  const unrelated = 'other.register("guest", log, trace);';
+  checkNavigation([unrelated, 'bus.register("ready", log, trace);'],
+    [unrelated, 'bus.register("closed", log, trace);', 'bus.register("ready", audit, record);'], [2], [3]);
   for (const above of [true, false]) {
     const left = above ? [neighbor] : [], right = above ? [] : [neighbor];
     const line = left.length + 1;
