@@ -1393,6 +1393,8 @@ function App() {
   }
   let snapshotVersion = 0;
   const pendingRefresh = new Map<string, symbol>();
+  const appliedSnapshots = new Map<string, number>();
+  const restoreChecks = new Map<string, Promise<boolean>>();
   const latestListings = new Map<string, { version: number; trees: Worktree[] }>();
   async function restoreRepo(path: string, restoring = false) {
     try {
@@ -3021,6 +3023,7 @@ function App() {
     if (editing?.repo === path) setSideEditor({ ...editing, repo: "", path: "", commit: undefined, marks: null });
     const next = tabs().filter(item => item.path !== path);
     pendingRefresh.delete(path);
+    appliedSnapshots.delete(repositoryKey(path));
     const closing = tabs().find(tab => tab.path === path);
     if (closing && !next.some(tab => worktreeGroupKey(tab) === worktreeGroupKey(closing))) latestListings.delete(worktreeGroupKey(closing));
     batch(() => {
@@ -3056,34 +3059,66 @@ function App() {
         : `Delete this checkout folder: ${tree.path}\n${tree.branch === "Detached HEAD" ? "The commits must be reachable from an existing branch or tag." : "The branch is kept."} Worktrees with uncommitted changes or locks cannot be removed.`,
       submitLabel: tree.prunable ? "Forget stale worktree" : "Remove worktree", danger: true, fields: [], onSubmit: () => void removeWorktree(owner, tree) });
   }
+  function missingCheckout(path: string, restoring: boolean) {
+    const key = repositoryKey(path);
+    const pending = restoring && restoreChecks.get(key);
+    if (pending) return pending;
+    const check = invoke<RepoState>("repo_state", { path }).then(() => false, isMissingRepository);
+    // Only startup restores share probes. A later manual refresh needs a fresh filesystem check.
+    if (restoring) {
+      restoreChecks.set(key, check);
+      void check.then(() => restoreChecks.delete(key));
+    }
+    return check;
+  }
+  function matchesCheckout(snapshot: Repo, tree: Worktree) {
+    // Git lists an unborn branch with an all-zero HEAD.
+    const head = tree.head && /^0+$/.test(tree.head) ? null : tree.head;
+    return !tree.prunable && tree.branch === snapshot.branch && head === snapshot.head;
+  }
   async function loadWorktreeSnapshot(path: string, stillCurrent: (snapshot: Repo) => boolean, apply: (snapshot: Repo) => void, restoring = false) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const version = ++snapshotVersion;
       const snapshot = await invoke<Repo>("repo_snapshot", { path, offset: 0, restoring: restoring && attempt === 0 });
-      if (!stillCurrent(snapshot)) return false;
-      if (!snapshot.commonGitDir || !snapshot.worktrees?.length) { apply(snapshot); return true; }
+      const key = repositoryKey(snapshot.path);
+      const current = () => stillCurrent(snapshot) && (appliedSnapshots.get(key) ?? 0) < version;
+      if (!current()) return false;
+      if (snapshot.worktrees?.length) {
+        const own = snapshot.worktrees.find(tree => repositoryKey(tree.path) === key);
+        // SSH keeps the requested URI, which can alias the canonical checkout listed by Git.
+        if (own ? !matchesCheckout(snapshot, own) : !key.startsWith("ssh://")) continue;
+      }
+      if (!snapshot.commonGitDir || !snapshot.worktrees?.length) {
+        apply(snapshot);
+        appliedSnapshots.set(key, version);
+        return true;
+      }
       const group = worktreeGroupKey(snapshot);
       const registered = new Set(snapshot.worktrees.map(tree => repositoryKey(tree.path)));
       const missingTabs: Repo[] = [];
-      for (const tab of tabs()) {
-        if (worktreeGroupKey(tab) !== group || registered.has(repositoryKey(tab.path))) continue;
-        if ((latestListings.get(group)?.version ?? 0) > version) break;
-        // Only a confirmed missing checkout can be closed. A permission or connection error is temporary.
-        const missing = await invoke<RepoState>("repo_state", { path: tab.path }).then(() => false, isMissingRepository);
-        if (!stillCurrent(snapshot)) return false;
-        if (missing) missingTabs.push(tab);
+      const omitted = tabs().filter(tab => worktreeGroupKey(tab) === group && !registered.has(repositoryKey(tab.path)));
+      if (omitted.length) {
+        let next = 0;
+        await Promise.all(Array.from({ length: Math.min(3, omitted.length) }, async () => {
+          while (next < omitted.length && current() && (latestListings.get(group)?.version ?? 0) <= version) {
+            const tab = omitted[next++];
+            if (await missingCheckout(tab.path, restoring)) missingTabs.push(tab);
+          }
+        }));
+        if (!current()) return false;
       }
       const latest = latestListings.get(group);
       if (latest && latest.version > version) {
-        const tree = latest.trees.find(tree => repositoryKey(tree.path) === repositoryKey(snapshot.path));
+        const tree = latest.trees.find(tree => repositoryKey(tree.path) === key);
         // Never combine a newer listing with conflicting history or a stale dirty status.
-        if (!tree || tree.prunable || tree.branch !== snapshot.branch || tree.head !== snapshot.head || (tree.mergedInto && snapshot.status.length)) continue;
+        if (!tree || !matchesCheckout(snapshot, tree) || (tree.mergedInto && snapshot.status.length)) continue;
         apply({ ...snapshot, worktrees: latest.trees });
       } else {
         apply(snapshot);
         latestListings.set(group, { version, trees: snapshot.worktrees });
         reconcileWorktrees(snapshot, group, missingTabs);
       }
+      appliedSnapshots.set(key, version);
       return true;
     }
     throw new Error("The worktree changed while loading. Refresh and try again.");

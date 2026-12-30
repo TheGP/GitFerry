@@ -34,6 +34,7 @@ let showBranchRefs = false;
 let showSidebarRefs = true;
 let showMaster = false;
 let failNextSnapshot = null;
+let staleTopicBranch = false;
 
 async function main() {
   const app = path.resolve(__dirname, "..");
@@ -83,6 +84,10 @@ async function main() {
       if (releaseSnapshots) await releaseSnapshots.promise;
       if (failNextSnapshot === args.path) { failNextSnapshot = null; throw new Error("Cannot open repository path: The system cannot find the file specified. (os error 2)"); }
       const result = snapshot(args.path);
+      if (staleTopicBranch && args.path === topic) {
+        staleTopicBranch = false;
+        result.branch = "before-switch";
+      }
       if (showSidebarRefs) result.refs = [
         { name: "feature/nested/topic", kind: "branch", target: "1".repeat(40), isHead: true },
         { name: "feature/other", kind: "branch", target: "1".repeat(40), isHead: false },
@@ -121,6 +126,7 @@ async function main() {
     Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { window.__copiedText = text; } } });
     window.__callbacks = new Map(); window.__events = {}; window.__nextCallback = 0;
     window.__mcpWaiters = new Map();
+    window.__stateChecks = [];
     window.__hold = JSON.parse(sessionStorage.getItem("holdOnReload"));
     sessionStorage.removeItem("holdOnReload");
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
@@ -132,6 +138,7 @@ async function main() {
         if (command === "plugin:event|listen") { window.__events[args.event] = window.__callbacks.get(args.handler); return args.handler; }
         if (command === "mcp_request_active") return window.__mcpWaiters.has(args.id);
         if (command === "mcp_reply") { window.__mcpWaiters.get(args.id)?.(args); window.__mcpWaiters.delete(args.id); return; }
+        if (command === "repo_state") window.__stateChecks.push(args.path);
         const hold = window.__hold;
         if (hold && !hold.started && hold.command === command && hold.path === args.path) {
           hold.started = true;
@@ -504,6 +511,8 @@ async function main() {
   await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "newer");
   await releaseReply();
   assert.equal(await page.$eval(".branch-chip", chip => chip.title), "newer", "A late manual refresh cannot replace newer branch data");
+  // Git can switch branches between reading HEAD and listing worktrees in a single response.
+  staleTopicBranch = true;
   topicTree.branch = "topic";
   await refresh();
   await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "topic");
@@ -552,13 +561,15 @@ async function main() {
   await page.waitForFunction(() => document.querySelectorAll(".repo-tab").length === 2 && document.querySelector(".worktree-tab.active")?.title === "C:/trees/unopened");
   await page.waitForFunction(() => !document.querySelector(".repo-tab.loading"));
   await page.waitForFunction(() => document.querySelectorAll(".worktree-merged").length === 1);
-  // Interrupt the second missing-checkout check with a fresh, complete listing.
+  // The second check can run while the first is blocked. A fresh listing cancels both.
   const openBefore = await page.evaluate(() => localStorage.getItem("gitferry.openTabs"));
   const complete = worktrees.slice();
   worktrees.splice(0, worktrees.length, complete.find(tree => tree.path === unopened));
-  await holdReply("repo_state", topic);
+  await page.evaluate(() => { window.__stateChecks = []; });
+  await holdReply("repo_state", primary);
   await refresh();
   await waitHeld();
+  await page.waitForFunction(path => window.__stateChecks.includes(path), {}, topic);
   worktrees.splice(0, worktrees.length, ...complete);
   await refresh();
   await page.waitForSelector(".worktree-merged");
@@ -663,8 +674,12 @@ async function main() {
   showBranchRefs = true;
   await page.keyboard.down("Control"); await page.keyboard.press("r"); await page.keyboard.up("Control");
   await page.waitForSelector(`.worktree-tab[title='${external}']`);
+  await holdReply("repo_snapshot", primary);
+  await refresh();
+  await waitHeld();
   await page.locator(`.worktree-tab[title='${external}']`).click();
   await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "external-topic");
+  statusByPath.set(primary, [{ path: "draft.txt", index: " ", worktree: "M" }]);
   await holdReply("repo_snapshot", primary);
   await page.locator(".branch-chip").click();
   await page.locator(".branch-menu-row > button:first-child::-p-text(main)").click();
@@ -675,6 +690,10 @@ async function main() {
   await releaseReply();
   await page.waitForFunction(() => document.querySelector(".worktree-tab.active")?.title === "C:/repos/app");
   assert.ok(await page.$(`.worktree-tab[title='${latest.path}']`), "Occupied branch navigation retains a newer discovery");
+  await page.waitForSelector(".summary-diff-card");
+  await releaseReply();
+  assert.ok(await page.$(".summary-diff-card"), "An older refresh cannot erase changes from a newly activated checkout at the same HEAD");
+  statusByPath.delete(primary);
   worktrees.pop();
   assert.deepEqual(checkouts, [], "Selecting an occupied branch opens its checkout without running git switch");
   assert.equal(worktrees.find(tree => tree.path === external).branch, "external-topic", "Opening main must not change another worktree's branch");
