@@ -1392,25 +1392,18 @@ function App() {
     localStorage.setItem(worktreeMetadataKey, JSON.stringify(repositoryMetadataCache(tabs(), parseRepositoryMetadata(localStorage.getItem(worktreeMetadataKey)))));
   }
   let snapshotVersion = 0;
-  const pendingRefresh = new Map<string, number>();
+  const pendingRefresh = new Map<string, symbol>();
   const latestListings = new Map<string, { version: number; trees: Worktree[] }>();
-  // A late sibling snapshot still owns its checkout history, but not the shared listing.
-  function keepLatestListing(snapshot: Repo, version: number) {
-    const latest = latestListings.get(worktreeGroupKey(snapshot));
-    if (latest && latest.version > version) snapshot.worktrees = latest.trees;
-  }
   async function restoreRepo(path: string, restoring = false) {
-    const version = ++snapshotVersion;
     try {
-      const result = await invoke<Repo>("repo_snapshot", { path, offset: 0, restoring });
-      if (!tabs().some(tab => tab.path === path && tab.loading)) return;
-      keepLatestListing(result, version);
-      batch(() => {
-        setTabs(current => current.map(item => item.path === path && item.loading ? result : item));
-        if (activePath() === path) setActivePath(result.path);
-      });
-      await reconcileWorktrees(result, version);
-      saveTabs();
+      const loading = () => tabs().some(tab => tab.path === path && tab.loading);
+      await loadWorktreeSnapshot(path, loading, result => {
+        batch(() => {
+          setTabs(current => current.map(item => item.path === path && item.loading ? result : item));
+          if (activePath() === path) setActivePath(result.path);
+        });
+        saveTabs();
+      }, restoring);
     } catch (cause) {
       setTabs(current => current.map(item => item.path === path && item.loading
         ? { ...item, branch: "Unavailable", loading: false, loadError: String(cause) } : item));
@@ -1463,29 +1456,31 @@ function App() {
     if (!isTauri()) return false;
     const current = tabs().find(item => item.path === path);
     if (!path || !current || current.loading || current.loadError) return false;
-    const version = ++snapshotVersion;
-    pendingRefresh.set(path, version);
-    const stillCurrent = () => pendingRefresh.get(path) === version && navigationCurrent();
+    const token = Symbol();
+    pendingRefresh.set(path, token);
+    const stillCurrent = () => pendingRefresh.get(path) === token && navigationCurrent();
     try {
-      const update = await invoke<Repo>("repo_snapshot", { path, offset: 0 });
-      if (!stillCurrent()) return false;
-      keepLatestListing(update, version);
-      preserveDiffScroll(activePath() === path ? detailsScroll : undefined, () => setTabs(current => current.map(item => {
-        if (item.path !== path) return item;
-        const overlap = item.commits.findIndex(commit => commit.hash === update.commits[update.commits.length - 1]?.hash);
-        return mergeRepo(item, { ...update, commits: overlap >= 0 ? [...update.commits, ...item.commits.slice(overlap + 1)] : update.commits });
-      })));
-      if (activePath() === path) setError("");
-      refreshWorkingDiff(path);
-      await reconcileWorktrees(update, version, stillCurrent);
-      return true;
+      return await loadWorktreeSnapshot(path, stillCurrent, update => {
+        preserveDiffScroll(activePath() === path ? detailsScroll : undefined, () => setTabs(current => current.map(item => {
+          if (item.path !== path) return item;
+          const overlap = item.commits.findIndex(commit => commit.hash === update.commits[update.commits.length - 1]?.hash);
+          return mergeRepo(item, { ...update, commits: overlap >= 0 ? [...update.commits, ...item.commits.slice(overlap + 1)] : update.commits });
+        })));
+        if (activePath() === path) setError("");
+        refreshWorkingDiff(path);
+      });
     } catch (cause) {
       if (!stillCurrent()) return false;
       if (!await recoverMissingWorktree(path, cause) && activePath() === path) setError(String(cause), "Refreshing repository");
       return false;
     } finally {
-      if (pendingRefresh.get(path) === version) pendingRefresh.delete(path);
+      if (pendingRefresh.get(path) === token) pendingRefresh.delete(path);
     }
+  }
+  function activateSnapshot(update: Repo) {
+    setTabs(items => items.some(tab => repositoryKey(tab.path) === repositoryKey(update.path))
+      ? items.map(tab => repositoryKey(tab.path) === repositoryKey(update.path) ? mergeRepo(tab, update) : tab) : [...items, update]);
+    activateTab(update.path); selectWorking();
   }
   async function recoverMissingWorktree(path: string, cause: unknown): Promise<boolean> {
     if (!isMissingRepository(cause)) return false;
@@ -1503,17 +1498,15 @@ function App() {
       ...tabs().filter(tab => worktreeGroupKey(tab) === group && !tab.loadError).map(tab => tab.path)];
     for (const candidate of new Set(candidates)) {
       if (repositoryKey(candidate) === repositoryKey(path)) continue;
-      let update: Repo;
-      try { update = await invoke<Repo>("repo_snapshot", { path: candidate, offset: 0 }); }
-      catch { continue; }
-      if (activePath() !== path) return true;
-      if (worktreeGroupKey(update) !== group) continue;
-      setTabs(items => items.some(tab => repositoryKey(tab.path) === repositoryKey(update.path))
-        ? items.map(tab => repositoryKey(tab.path) === repositoryKey(update.path) ? mergeRepo(tab, update) : tab) : [...items, update]);
-      activateTab(update.path); selectWorking();
-      await reconcileWorktrees(update);
-      setNotice(`The previous checkout is unavailable. Opened ${update.branch} instead; no branch was changed.`);
-      return true;
+      try {
+        const opened = await loadWorktreeSnapshot(candidate, update => activePath() === path && worktreeGroupKey(update) === group, update => {
+          activateSnapshot(update);
+          setNotice(`The previous checkout is unavailable. Opened ${update.branch} instead; no branch was changed.`);
+        });
+        if (opened || activePath() !== path) return true;
+      } catch {
+        if (activePath() !== path) return true;
+      }
     }
     saveTabs();
     return true;
@@ -2227,22 +2220,18 @@ function App() {
         const owner = current.worktrees?.find(tree => tree.branch === operation.value.branch && !tree.bare && !tree.prunable
           && repositoryKey(tree.path) !== repositoryKey(path));
         if (owner) {
-          let update: Repo;
-          try { update = await invoke<Repo>("repo_snapshot", { path: owner.path, offset: 0 }); }
-          catch (cause) {
+          try {
+            await loadWorktreeSnapshot(owner.path, () => activePath() === path, update => {
+              if (update.branch !== operation.value.branch || worktreeGroupKey(update) !== worktreeGroupKey(current)) throw new Error("The branch checkout changed. Refresh and select it again.");
+              activateSnapshot(update);
+              setBranchMenu(false); setRefMenu(null);
+              setNotice(`Opened ${update.branch} in its existing worktree. No branch was changed.`);
+            });
+          } catch (cause) {
             setBranchMenu(false); setRefMenu(null);
             await refresh(path);
             if (activePath() === path) setError(`Could not open the worktree for ${operation.value.branch}: ${owner.path}\n${String(cause)}`, status.label, path);
-            return;
           }
-          if (activePath() !== path) return;
-          if (update.branch !== operation.value.branch || worktreeGroupKey(update) !== worktreeGroupKey(current)) throw new Error("The branch checkout changed. Refresh and select it again.");
-          setTabs(items => items.some(tab => repositoryKey(tab.path) === repositoryKey(update.path))
-            ? items.map(tab => repositoryKey(tab.path) === repositoryKey(update.path) ? mergeRepo(tab, update) : tab) : [...items, update]);
-          activateTab(update.path); selectWorking();
-          await reconcileWorktrees(update);
-          setBranchMenu(false); setRefMenu(null);
-          setNotice(`Opened ${update.branch} in its existing worktree. No branch was changed.`);
           return;
         }
       }
@@ -3067,22 +3056,39 @@ function App() {
         : `Delete this checkout folder: ${tree.path}\n${tree.branch === "Detached HEAD" ? "The commits must be reachable from an existing branch or tag." : "The branch is kept."} Worktrees with uncommitted changes or locks cannot be removed.`,
       submitLabel: tree.prunable ? "Forget stale worktree" : "Remove worktree", danger: true, fields: [], onSubmit: () => void removeWorktree(owner, tree) });
   }
-  async function reconcileWorktrees(current: Repo, version = ++snapshotVersion, stillCurrent = () => true) {
-    if (!current.commonGitDir || !current.worktrees?.length) return;
-    const group = worktreeGroupKey(current);
-    if ((latestListings.get(group)?.version ?? 0) > version) return;
-    latestListings.set(group, { version, trees: current.worktrees });
-    const registered = new Set(current.worktrees.map(tree => repositoryKey(tree.path)));
-    const stale = tabs().filter(tab => worktreeGroupKey(tab) === group && !registered.has(repositoryKey(tab.path)));
-    const missingTabs: Repo[] = [];
-    for (const tab of stale) {
-      // A snapshot may race a newly created worktree. Close only a checkout confirmed missing,
-      // not a live tab omitted by an older listing or a temporary permission/connection error.
-      const missing = await invoke<RepoState>("repo_state", { path: tab.path }).then(() => false, isMissingRepository);
-      if (!stillCurrent() || latestListings.get(group)?.version !== version) return;
-      if (missing) missingTabs.push(tab);
+  async function loadWorktreeSnapshot(path: string, stillCurrent: (snapshot: Repo) => boolean, apply: (snapshot: Repo) => void, restoring = false) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const version = ++snapshotVersion;
+      const snapshot = await invoke<Repo>("repo_snapshot", { path, offset: 0, restoring: restoring && attempt === 0 });
+      if (!stillCurrent(snapshot)) return false;
+      if (!snapshot.commonGitDir || !snapshot.worktrees?.length) { apply(snapshot); return true; }
+      const group = worktreeGroupKey(snapshot);
+      const registered = new Set(snapshot.worktrees.map(tree => repositoryKey(tree.path)));
+      const missingTabs: Repo[] = [];
+      for (const tab of tabs()) {
+        if (worktreeGroupKey(tab) !== group || registered.has(repositoryKey(tab.path))) continue;
+        if ((latestListings.get(group)?.version ?? 0) > version) break;
+        // Only a confirmed missing checkout can be closed. A permission or connection error is temporary.
+        const missing = await invoke<RepoState>("repo_state", { path: tab.path }).then(() => false, isMissingRepository);
+        if (!stillCurrent(snapshot)) return false;
+        if (missing) missingTabs.push(tab);
+      }
+      const latest = latestListings.get(group);
+      if (latest && latest.version > version) {
+        const tree = latest.trees.find(tree => repositoryKey(tree.path) === repositoryKey(snapshot.path));
+        // Never combine a newer listing with conflicting history or a stale dirty status.
+        if (!tree || tree.prunable || tree.branch !== snapshot.branch || tree.head !== snapshot.head || (tree.mergedInto && snapshot.status.length)) continue;
+        apply({ ...snapshot, worktrees: latest.trees });
+      } else {
+        apply(snapshot);
+        latestListings.set(group, { version, trees: snapshot.worktrees });
+        reconcileWorktrees(snapshot, group, missingTabs);
+      }
+      return true;
     }
-    // Finish all asynchronous checks before closing any tabs or changing saved state.
+    throw new Error("The worktree changed while loading. Refresh and try again.");
+  }
+  function reconcileWorktrees(current: Repo, group: string, missingTabs: Repo[]) {
     const closed = new Set<string>();
     for (const tab of missingTabs) {
       if (!tabs().includes(tab)) continue;

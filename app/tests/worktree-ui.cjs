@@ -151,14 +151,15 @@ async function main() {
   await page.goto(url);
   const holdReply = (command, path, onReload = false) => page.evaluate((command, path, onReload) => {
     if (onReload) sessionStorage.setItem("holdOnReload", JSON.stringify({ command, path }));
-    else window.__hold = { command, path };
+    else window.__hold = { command, path, previous: window.__hold };
   }, command, path, onReload);
   const waitHeld = () => page.waitForFunction(() => Boolean(window.__hold?.release));
   const releaseReply = () => page.evaluate(() => {
     window.__hold.release();
-    window.__hold = null;
+    window.__hold = window.__hold.previous;
     return new Promise(resolve => requestAnimationFrame(() => resolve()));
   });
+  const refresh = () => page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", ctrlKey: true })));
   await page.waitForFunction(() => document.querySelectorAll(".repo-tab").length === 2 && document.querySelectorAll(".worktree-tab").length === 3);
   assert.equal(await page.$eval(".worktree-tab.active", button => button.title), topic);
   assert.deepEqual(await page.$$eval(".repo-tab .tab-name", spans => spans.map(span => span.textContent)), ["app", "app"]);
@@ -240,9 +241,25 @@ async function main() {
   assert.equal(await page.$eval(".worktree-tab.active .worktree-name", tab => tab.textContent), "renamed-again");
   await page.locator(`.worktree-tab[title='${primary}']`).click();
   await waitDiff("main base");
+  // A sibling refresh can observe another branch switch while the destination is loading.
+  topicTree.branch = "pending";
+  await refresh();
+  await page.waitForFunction(() => document.querySelector('.worktree-tab[title="C:/trees/topic"] .worktree-name')?.textContent === "pending");
+  await holdReply("repo_snapshot", topic);
+  await page.locator(`.worktree-tab[title='${topic}']`).click();
+  await waitHeld();
   topicTree.branch = "topic-next";
   topicTree.head = "2".repeat(40);
-  await page.locator(`.worktree-tab[title='${topic}']`).click();
+  await refresh();
+  await page.waitForFunction(() => document.querySelector('.worktree-tab[title="C:/trees/topic"] .worktree-name')?.textContent === "topic-next");
+  await holdReply("repo_snapshot", topic);
+  await page.evaluate(() => {
+    window.__hold.previous.release();
+    window.__hold.previous = null;
+  });
+  await waitHeld();
+  assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), primary, "Do not activate the stale branch even briefly");
+  await releaseReply();
   await waitDiff("topic-next base");
   assert.doesNotMatch(await page.$eval(".details-pane .diff-content", code => code.textContent), /topic base|main base/);
   const openFileTab = () => page.locator('.summary-open-tab[aria-label="Open branch-baseline.txt in a tab"]').click();
@@ -306,7 +323,6 @@ async function main() {
   assert.equal(topicDiffGate.started, true);
   topicDiffGate = null;
 
-  const refresh = () => page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", ctrlKey: true })));
   const holdTopicDiff = () => {
     let release;
     topicDiffGate = { started: false, promise: new Promise(resolve => { release = resolve; }) };
@@ -463,6 +479,22 @@ async function main() {
   await releaseReply();
   assert.ok(await page.$(".worktree-merged"), "A late sibling restore cannot erase a refreshed badge");
 
+  await page.locator(`.worktree-tab[title='${primary}']`).click();
+  topicStatus = [{ path: "discarded.txt", index: " ", worktree: "M" }];
+  topicTree.mergedInto = null;
+  await holdReply("repo_snapshot", topic, true);
+  await page.reload();
+  await waitHeld();
+  await page.waitForSelector(".repo-tab.active:not(.loading)");
+  topicStatus = [];
+  topicTree.mergedInto = "origin/main";
+  await refresh();
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem("gitferry.worktreeMetadata"))["c:/repos/app"].worktrees.some(tree => tree.mergedInto));
+  await releaseReply();
+  await page.waitForSelector(".worktree-merged");
+  await page.locator(`.worktree-tab[title='${topic}']`).click();
+  await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "topic");
+
   await holdReply("repo_snapshot", topic);
   topicTree.branch = "older";
   await refresh();
@@ -532,6 +564,25 @@ async function main() {
   await page.waitForSelector(".worktree-merged");
   await releaseReply();
   assert.equal(await page.evaluate(() => localStorage.getItem("gitferry.openTabs")), openBefore, "Canceled reconciliation must not close either checkout");
+  // A canceled navigation must not cache its partial listing for another in-flight refresh.
+  topicTree.branch = "pending";
+  await refresh();
+  await page.waitForFunction(() => document.querySelector('.worktree-tab[title="C:/trees/topic"] .worktree-name')?.textContent === "pending");
+  await holdReply("repo_snapshot", unopened);
+  await refresh();
+  await waitHeld();
+  await holdReply("repo_state", primary);
+  worktrees.splice(0, 1);
+  await page.locator(`.worktree-tab[title='${topic}']`).click();
+  await waitHeld();
+  await page.locator(".worktree-tab.active").click();
+  worktrees.unshift(complete[0]);
+  await releaseReply();
+  await releaseReply();
+  assert.ok(await page.$(`.worktree-tab[title='${primary}']`), "An older response cannot inherit the canceled listing");
+  topicTree.branch = "topic";
+  await refresh();
+  await page.waitForSelector(".worktree-merged");
   const screenshot = path.join(os.tmpdir(), "gitferry-worktree-tabs.png");
   await page.screenshot({ path: screenshot });
   await page.click(`.worktree-tab[title='${primary}']`, { button: "right" });
@@ -614,9 +665,17 @@ async function main() {
   await page.waitForSelector(`.worktree-tab[title='${external}']`);
   await page.locator(`.worktree-tab[title='${external}']`).click();
   await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "external-topic");
+  await holdReply("repo_snapshot", primary);
   await page.locator(".branch-chip").click();
   await page.locator(".branch-menu-row > button:first-child::-p-text(main)").click();
+  await waitHeld();
+  worktrees.push(latest);
+  await refresh();
+  await page.waitForSelector(`.worktree-tab[title='${latest.path}']`);
+  await releaseReply();
   await page.waitForFunction(() => document.querySelector(".worktree-tab.active")?.title === "C:/repos/app");
+  assert.ok(await page.$(`.worktree-tab[title='${latest.path}']`), "Occupied branch navigation retains a newer discovery");
+  worktrees.pop();
   assert.deepEqual(checkouts, [], "Selecting an occupied branch opens its checkout without running git switch");
   assert.equal(worktrees.find(tree => tree.path === external).branch, "external-topic", "Opening main must not change another worktree's branch");
   await page.locator(`.worktree-tab[title='${external}']`).click();
