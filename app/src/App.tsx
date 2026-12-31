@@ -1107,7 +1107,7 @@ function App() {
     saveTabs();
   }
   let worktreeRequest = 0;
-  let switchingWorktree: { source: string | null; destination: string; group: string | null; stillCurrent: () => boolean; removed: Set<string> } | undefined;
+  let switchingWorktree: { source: string | null; destination: string; group: string | null; stillCurrent: () => boolean; removed: Set<string>; verified?: Worktree[] } | undefined;
   async function reconcileRemovedWorktrees(snapshot: Repo) {
     const pending = switchingWorktree;
     if (!pending?.removed.size || pending.destination !== repositoryKey(snapshot.path) || !pending.stillCurrent()) return;
@@ -1125,6 +1125,7 @@ function App() {
       if (newer !== latest) replacements = newer?.trees.filter(removed) ?? [];
       else if (current && worktreeGroupKey(current) === group) {
         replacements = current.worktrees?.filter(removed) ?? [];
+        pending.verified = replacements;
         verified = true;
       }
     }
@@ -1433,7 +1434,7 @@ function App() {
   let snapshotVersion = 0;
   const pendingRefresh = new Map<string, symbol>();
   const appliedSnapshots = new Map<string, number>();
-  const restoreChecks = new Map<string, Promise<boolean>>();
+  const restoreChecks = new WeakMap<Repo, Promise<boolean>>();
   const latestListings = new Map<string, { version: number; trees: Worktree[] }>();
   async function restoreRepo(path: string, restoring = false) {
     try {
@@ -3130,15 +3131,14 @@ function App() {
         : `Delete this checkout folder: ${tree.path}\n${tree.branch === "Detached HEAD" ? "The commits must be reachable from an existing branch or tag." : "The branch is kept."} Worktrees with uncommitted changes or locks cannot be removed.`,
       submitLabel: tree.prunable ? "Forget stale worktree" : "Remove worktree", danger: true, fields: [], onSubmit: () => void removeWorktree(owner, tree) });
   }
-  function missingCheckout(path: string, restoring: boolean) {
-    const key = repositoryKey(path);
-    const pending = restoring && restoreChecks.get(key);
+  function missingCheckout(tab: Repo, restoring: boolean) {
+    const pending = restoring && restoreChecks.get(tab);
     if (pending) return pending;
-    const check = invoke<RepoState>("repo_state", { path }).then(() => false, isMissingRepository);
-    // Only startup restores share probes. A later manual refresh needs a fresh filesystem check.
+    const check = invoke<RepoState>("repo_state", { path: tab.path }).then(() => false, isMissingRepository);
+    // Reopening the same path creates a new tab that needs its own filesystem check.
     if (restoring) {
-      restoreChecks.set(key, check);
-      void check.then(() => restoreChecks.delete(key));
+      restoreChecks.set(tab, check);
+      void check.then(() => restoreChecks.delete(tab));
     }
     return check;
   }
@@ -3184,7 +3184,7 @@ function App() {
         await Promise.all(Array.from({ length: Math.min(3, omitted.length) }, async () => {
           while (next < omitted.length && current() && (pendingRefresh.has(path) || (latestListings.get(group)?.version ?? 0) <= version)) {
             const tab = omitted[next++];
-            if (await missingCheckout(tab.path, restoring)) missingTabs.push(tab);
+            if (await missingCheckout(tab, restoring)) missingTabs.push(tab);
           }
         }));
         if (!current()) return false;
@@ -3198,12 +3198,10 @@ function App() {
         // Never combine a newer listing with conflicting history or a stale dirty status.
         if (!tree || !matchesCheckout(snapshot, tree) || hasStaleStatus(snapshot, tree)) continue;
         snapshot.worktrees = latest.trees;
-      } else if (latest && latest !== beforeChecks && pendingSwitch?.group === group && pendingSwitch.removed.size) {
-        // A switch may verify a recreated checkout during the probes, even at the same listing version.
-        // Keep that replacement without reviving unrelated deleted siblings.
-        for (const tree of latest.trees) {
-          const path = repositoryKey(tree.path);
-          if (pendingSwitch.removed.has(path) && !registered.has(path)) snapshot.worktrees.push(tree);
+      } else if (latest && latest !== beforeChecks && pendingSwitch?.group === group && pendingSwitch.verified) {
+        // Only keep replacements verified by this switch. A delayed sibling can still list a deleted path.
+        for (const tree of pendingSwitch.verified) {
+          if (latest.trees.includes(tree) && !registered.has(repositoryKey(tree.path))) snapshot.worktrees.push(tree);
         }
       }
       if (switchingWorktree?.group === group && switchingWorktree.removed.size) {
@@ -3220,7 +3218,7 @@ function App() {
           const replacement = tabs().find(tab => pending.has(tab.path) &&
             tab !== pending.get(tab.path) && worktreeGroupKey(tab) === group);
           if (!replacement) break;
-          const missing = await missingCheckout(replacement.path, restoring);
+          const missing = await missingCheckout(replacement, restoring);
           if (!current()) return false;
           if (!missing || latestListings.get(group) !== latest) continue snapshotRead;
           missingTabs.push(replacement);

@@ -156,14 +156,14 @@ async function main() {
         if (command === "mcp_reply") { window.__mcpWaiters.get(args.id)?.(args); window.__mcpWaiters.delete(args.id); return; }
         if (command === "repo_state") window.__stateChecks.push(args.path);
         if (command === "repo_snapshot" && args.restoring && deleted.includes(args.path)) return failures[deleted.indexOf(args.path)].promise;
-        const hold = window.__hold;
+        let hold = window.__hold;
+        while (hold && (hold.started || hold.command !== command || hold.path !== args.path)) hold = hold.previous;
         const failure = command === "repo_state" && args.path === deleted[0] ? failures[nextFailure++] : undefined;
-        const held = hold && !hold.started && hold.command === command && hold.path === args.path;
-        if (held || failure) {
-          if (held) hold.started = true;
+        if (hold || failure) {
+          if (hold) hold.started = true;
           try { return await window.__testInvoke(command, args); }
           finally {
-            if (held) await new Promise(resolve => { hold.release = resolve; });
+            if (hold) await new Promise(resolve => { hold.release = resolve; });
             failure?.reject(new Error("not a git repository"));
           }
         }
@@ -181,28 +181,30 @@ async function main() {
   }, { primary, topic, unopened, independent });
   await page.goto(url);
   const holdReply = (command, path, onReload = false) => page.evaluate((command, path, onReload) => {
-    if (onReload) sessionStorage.setItem("holdOnReload", JSON.stringify({ command, path }));
+    if (onReload) sessionStorage.setItem("holdOnReload", JSON.stringify({ command, path, previous: JSON.parse(sessionStorage.getItem("holdOnReload")) }));
     else window.__hold = { command, path, previous: window.__hold };
   }, command, path, onReload);
   const waitHeld = () => page.waitForFunction(() => Boolean(window.__hold?.release));
-  const releasePrevious = () => page.evaluate(() => {
-    window.__hold.previous.release();
-    window.__hold.previous = null;
-  });
+  const releasePrevious = (depth = 1) => page.evaluate(depth => {
+    let parent = window.__hold;
+    for (let i = 1; i < depth; i++) parent = parent.previous;
+    parent.previous.release();
+    parent.previous = parent.previous.previous;
+  }, depth);
   const releaseReply = () => page.evaluate(() => {
     window.__hold.release();
     window.__hold = window.__hold.previous;
     return new Promise(resolve => requestAnimationFrame(() => resolve()));
   });
   const refresh = () => page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", ctrlKey: true })));
-  const restoreDeleted = paths => page.evaluate((key, paths) => {
+  const restoreDeleted = (paths, deferFailure = true) => page.evaluate((key, paths, deferFailure) => {
     const metadata = JSON.parse(localStorage.getItem("gitferry.worktreeMetadata"));
     const open = JSON.parse(localStorage.getItem("gitferry.openTabs"));
     for (const path of paths) metadata[path.toLowerCase()] = metadata[key];
     localStorage.setItem("gitferry.worktreeMetadata", JSON.stringify(metadata));
     localStorage.setItem("gitferry.openTabs", JSON.stringify([...open, ...paths]));
-    sessionStorage.setItem("deletedOnReload", JSON.stringify(paths));
-  }, repositoryKey(primary), paths);
+    if (deferFailure) sessionStorage.setItem("deletedOnReload", JSON.stringify(paths));
+  }, repositoryKey(primary), paths, deferFailure);
   await page.waitForFunction(() => document.querySelectorAll(".repo-tab").length === 2 && document.querySelectorAll(".worktree-tab").length === 3);
   assert.equal(await page.$eval(".worktree-tab.active", button => button.title), topic);
   assert.deepEqual(await page.$$eval(".repo-tab .tab-name", spans => spans.map(span => span.textContent)), ["app", "app"]);
@@ -636,7 +638,7 @@ async function main() {
   await page.waitForFunction(() => document.querySelectorAll(".worktree-merged").length === 1);
   // Two concurrent restores should share the check for the omitted topic checkout.
   omitTopicFromSiblings = true;
-  failNextSnapshot = topic;
+  await page.evaluate(path => sessionStorage.setItem("deletedOnReload", JSON.stringify([path])), topic);
   await holdReply("repo_state", topic, true);
   await page.reload();
   await waitHeld();
@@ -656,6 +658,36 @@ async function main() {
   assert.equal(await page.evaluate(path => window.__stateChecks.filter(item => item === path).length, deletedSibling), 2);
   await page.waitForSelector(".worktree-merged");
   await page.waitForFunction(() => !document.querySelector(".repo-tab.loading"));
+  // Main waits on another deletion while the second restore checks the old topic tab.
+  // Reopening topic must not reuse that in-flight "missing" reply.
+  await restoreDeleted([deletedSibling], false);
+  missingPaths.add(deletedSibling);
+  missingPaths.add(topic);
+  omitTopicFromSiblings = true;
+  await holdReply("repo_state", deletedSibling, true);
+  await holdReply("repo_snapshot", unopened, true);
+  await holdReply("repo_state", topic, true);
+  await holdReply("repo_snapshot", primary, true);
+  await page.reload();
+  await waitHeld();
+  await releaseReply();
+  await page.waitForFunction(() => window.__hold.release && window.__hold.previous.release && window.__hold.previous.previous.release);
+  await releaseReply();
+  await holdReply("repo_state", topic);
+  await releasePrevious();
+  await waitHeld();
+  missingPaths.delete(topic);
+  omitTopicFromSiblings = false;
+  await page.evaluate(path => window.__events["tauri://drag-drop"]({ payload: { paths: [path], position: { x: 0, y: 0 } } }), topic);
+  await page.waitForSelector(`.worktree-tab.active[title='${topic}']`);
+  await releasePrevious();
+  await page.waitForFunction(path => !JSON.parse(localStorage.getItem("gitferry.openTabs")).includes(path), {}, deletedSibling);
+  await releaseReply();
+  assert.equal(await page.$eval(".worktree-tab.active", button => button.title), topic);
+  assert.ok(await page.evaluate(path => JSON.parse(localStorage.getItem("gitferry.openTabs")).includes(path), topic));
+  missingPaths.delete(deletedSibling);
+  await page.locator(`.worktree-tab[title='${unopened}']`).click();
+  await page.waitForSelector(`.worktree-tab.active[title='${unopened}']`);
   // The second check can run while the first is blocked. A fresh listing cancels both.
   const openBefore = await page.evaluate(() => localStorage.getItem("gitferry.openTabs"));
   const complete = worktrees.slice();
@@ -951,17 +983,20 @@ async function main() {
   await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "main" && !document.querySelector(".repo-startup"));
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("gitferry.openTabs"))), [primary, independent]);
   assert.equal(snapshots.filter(path => path === primary).length, 1);
+  const other = { ...topicTree, path: "C:/trees/other", branch: "other" };
   // A refresh from main discovers that the source vanished during a worktree switch.
-  for (const alreadyOpen of [false, true]) for (const order of ["refresh-first", "destination-first", "recreated", "rediscovered", "deletion-first", "deletion-last", "late-recreation"]) {
+  for (const alreadyOpen of [false, true]) for (const order of ["refresh-first", "destination-first", "recreated", "rediscovered", "deletion-first", "deletion-last", "late-recreation", "stale-sibling"]) {
     const refreshFirst = order !== "destination-first";
     const deletionLast = order === "deletion-last" || order === "late-recreation";
-    const deleting = order === "deletion-first" || deletionLast;
-    const recreated = deleting || order === "recreated" || order === "rediscovered";
+    const staleSibling = order === "stale-sibling";
+    const deleting = order === "deletion-first" || deletionLast || staleSibling;
+    const recreated = !staleSibling && (deleting || order === "recreated" || order === "rediscovered");
+    if (staleSibling) worktrees.push(other);
     if (deleting) worktrees.push(extra);
     worktrees.push(topicTree, { ...latest });
     await refresh();
     await page.waitForSelector(`.worktree-tab[title='${topic}']`);
-    for (const path of [deleting && extra.path, alreadyOpen && latest.path]) {
+    for (const path of [staleSibling && other.path, deleting && extra.path, alreadyOpen && latest.path]) {
       if (!path) continue;
       await page.locator(`.worktree-tab[title='${path}']`).click();
       await page.waitForSelector(`.worktree-tab.active[title='${path}']`);
@@ -973,8 +1008,15 @@ async function main() {
     await holdReply("repo_snapshot", primary);
     await refresh();
     await waitHeld();
-    // The destination captured its listing before the source disappeared.
+    // The destination and any delayed sibling captured their listings before the source disappeared.
     omitTopicFromSiblings = false;
+    if (staleSibling) {
+      await page.locator(`.worktree-tab[title='${other.path}']`).click();
+      await page.waitForSelector(`.worktree-tab.active[title='${other.path}']`);
+      await holdReply("repo_snapshot", other.path);
+      await refresh();
+      await waitHeld();
+    }
     await page.locator(`.worktree-tab[title='${topic}']`).click();
     await page.waitForFunction(path => document.querySelector(".worktree-tab.active")?.title === path, {}, topic);
     await holdReply("repo_snapshot", latest.path);
@@ -982,7 +1024,7 @@ async function main() {
     await waitHeld();
     worktrees.splice(worktrees.indexOf(topicTree), 1);
     missingPaths.add(topic);
-    if (refreshFirst) await releasePrevious();
+    if (refreshFirst) await releasePrevious(staleSibling ? 2 : 1);
     else {
       await releaseReply();
       await page.waitForFunction(path => document.querySelector(".worktree-tab.active")?.title === path, {}, latest.path);
@@ -1005,6 +1047,10 @@ async function main() {
       await holdReply("repo_state", extra.path);
       await refresh();
       await waitHeld();
+      if (staleSibling) {
+        await releasePrevious(2);
+        await page.waitForSelector(`.worktree-tab[title='${topic}']`);
+      }
       if (order === "late-recreation") recreate();
       if (deletionLast) {
         await releasePrevious();
