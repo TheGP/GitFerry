@@ -3175,6 +3175,7 @@ function App() {
         return true;
       }
       const group = worktreeGroupKey(snapshot);
+      const beforeChecks = latestListings.get(group), pendingSwitch = switchingWorktree;
       const registered = new Set(snapshot.worktrees.map(tree => repositoryKey(tree.path)));
       const missingTabs: Repo[] = [];
       const omitted = tabs().filter(tab => worktreeGroupKey(tab) === group && !registered.has(repositoryKey(tab.path)));
@@ -3197,6 +3198,13 @@ function App() {
         // Never combine a newer listing with conflicting history or a stale dirty status.
         if (!tree || !matchesCheckout(snapshot, tree) || hasStaleStatus(snapshot, tree)) continue;
         snapshot.worktrees = latest.trees;
+      } else if (latest && latest !== beforeChecks && pendingSwitch?.group === group && pendingSwitch.removed.size) {
+        // A switch may verify a recreated checkout during the probes, even at the same listing version.
+        // Keep that replacement without reviving unrelated deleted siblings.
+        for (const tree of latest.trees) {
+          const path = repositoryKey(tree.path);
+          if (pendingSwitch.removed.has(path) && !registered.has(path)) snapshot.worktrees.push(tree);
+        }
       }
       if (switchingWorktree?.group === group && switchingWorktree.removed.size) {
         const share = await reconcileRemovedWorktrees(snapshot);
@@ -3212,7 +3220,7 @@ function App() {
           const replacement = tabs().find(tab => pending.has(tab.path) &&
             tab !== pending.get(tab.path) && worktreeGroupKey(tab) === group);
           if (!replacement) break;
-          const missing = await missingCheckout(replacement.path, false);
+          const missing = await missingCheckout(replacement.path, restoring);
           if (!current()) return false;
           if (!missing || latestListings.get(group) !== latest) continue snapshotRead;
           missingTabs.push(replacement);
