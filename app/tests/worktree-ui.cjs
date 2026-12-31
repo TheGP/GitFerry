@@ -905,20 +905,30 @@ async function main() {
   await page.keyboard.down("Control"); await page.keyboard.press("r"); await page.keyboard.up("Control");
   await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "main" && !document.querySelector(".worktree-tabbar"));
   assert.ok(!JSON.parse(await page.evaluate(() => localStorage.getItem("gitferry.openTabs"))).includes(external), "An externally removed checkout cannot remain active or return after restart");
-  // A refresh from main discovers that the source vanished during a first-time open.
-  for (const refreshFirst of [true, false]) {
-    worktrees.push(topicTree, latest);
+  // A refresh from main discovers that the source vanished during a worktree switch.
+  for (const alreadyOpen of [false, true]) for (const refreshFirst of [true, false]) {
+    worktrees.push(topicTree, { ...latest });
     await refresh();
     await page.waitForSelector(`.worktree-tab[title='${topic}']`);
+    if (alreadyOpen) {
+      await page.locator(`.worktree-tab[title='${latest.path}']`).click();
+      await page.waitForSelector(`.worktree-tab.active[title='${latest.path}']`);
+      await page.locator(`.worktree-tab[title='${primary}']`).click();
+      await page.waitForSelector(`.worktree-tab.active[title='${primary}']`);
+      worktrees.at(-1).branch = "changed-while-inactive";
+    }
     omitTopicFromSiblings = true;
     await holdReply("repo_snapshot", primary);
     await refresh();
     await waitHeld();
+    // The destination captured its listing before the source disappeared.
+    omitTopicFromSiblings = false;
     await page.locator(`.worktree-tab[title='${topic}']`).click();
     await page.waitForFunction(path => document.querySelector(".worktree-tab.active")?.title === path, {}, topic);
     await holdReply("repo_snapshot", latest.path);
     await page.locator(`.worktree-tab[title='${latest.path}']`).click();
     await waitHeld();
+    worktrees.splice(worktrees.indexOf(topicTree), 1);
     missingPaths.add(topic);
     if (refreshFirst) await releasePrevious();
     else {
@@ -929,7 +939,8 @@ async function main() {
     await page.waitForFunction(path => !JSON.parse(localStorage.getItem("gitferry.openTabs")).includes(path), {}, topic);
     if (refreshFirst) await releaseReply();
     assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), latest.path, "Removing the source must preserve the selected destination");
-    omitTopicFromSiblings = false;
+    assert.equal(await page.$(`.worktree-tab[title='${topic}']`), null, "A stale destination must not restore the removed tab");
+    assert.ok(!(await page.evaluate(() => localStorage.getItem("gitferry.worktreeMetadata"))).includes(topic));
     missingPaths.delete(topic);
     worktrees.splice(1);
     missingPaths.add(latest.path);

@@ -1107,18 +1107,26 @@ function App() {
     saveTabs();
   }
   let worktreeRequest = 0;
-  let switchingWorktree: { source: string | null; stillCurrent: () => boolean } | undefined;
+  let switchingWorktree: { source: string | null; destination: string; stillCurrent: () => boolean; removed: Set<string> } | undefined;
+  function excludeRemovedWorktrees(snapshot: Repo) {
+    // A sibling refresh may have confirmed removals since the destination listing was captured.
+    const pending = switchingWorktree;
+    if (pending?.removed.size && pending.destination === repositoryKey(snapshot.path) && pending.stillCurrent()) {
+      snapshot.worktrees = snapshot.worktrees?.filter(tree => !pending.removed.has(repositoryKey(tree.path)));
+    }
+  }
   async function activateWorktree(path: string) {
     const request = ++worktreeRequest;
-    const opened = tabs().find(tab => repositoryKey(tab.path) === repositoryKey(path));
-    const pending = { source: activePath(), stillCurrent };
+    const destination = repositoryKey(path);
+    const opened = tabs().find(tab => repositoryKey(tab.path) === destination);
+    const pending = { source: activePath(), destination, stillCurrent, removed: new Set<string>() };
     function stillCurrent(): boolean {
       return request === worktreeRequest && activePath() === pending.source && (!opened || tabs().some(tab => tab.path === opened.path));
     }
     if (pending.source !== (opened?.path ?? path)) switchingWorktree = pending;
     try {
       if (!opened) return await openRepo(path, stillCurrent);
-      const listed = (repositoryActive(opened) ? selectedWorktrees() : opened.worktrees)?.find(tree => repositoryKey(tree.path) === repositoryKey(path));
+      const listed = (repositoryActive(opened) ? selectedWorktrees() : opened.worktrees)?.find(tree => repositoryKey(tree.path) === destination);
       if (listed && (listed.branch !== opened.branch || listed.head !== opened.head) && !opened.loading && !opened.loadError) {
         const refreshed = await refresh(opened.path, stillCurrent);
         if (!stillCurrent()) return;
@@ -1434,6 +1442,7 @@ function App() {
     try {
       const result = await invoke<Repo>("repo_snapshot", { path: path.trim(), offset: 0 });
       if (!stillCurrent()) return;
+      excludeRemovedWorktrees(result);
       applying = true; // Activating the destination changes the path checked by stillCurrent.
       batch(() => {
         setTabs(current => current.some(item => repositoryKey(item.path) === repositoryKey(result.path)) ? current.map(item => repositoryKey(item.path) === repositoryKey(result.path) ? result : item) : [...current, result]);
@@ -3149,7 +3158,7 @@ function App() {
       if (omitted.length) {
         let next = 0;
         await Promise.all(Array.from({ length: Math.min(3, omitted.length) }, async () => {
-          while (next < omitted.length && current() && (latestListings.get(group)?.version ?? 0) <= version) {
+          while (next < omitted.length && current() && (pendingRefresh.has(path) || (latestListings.get(group)?.version ?? 0) <= version)) {
             const tab = omitted[next++];
             if (await missingCheckout(tab.path, restoring)) missingTabs.push(tab);
           }
@@ -3158,11 +3167,14 @@ function App() {
       }
       const latest = latestListings.get(group);
       if (latest && latest.version > version) {
+        // Request order can differ from Git read order. Recheck a listing that still contains a confirmed removal.
+        if (attempt === 0 && missingTabs.some(tab => latest.trees.some(tree => repositoryKey(tree.path) === repositoryKey(tab.path)))) continue;
         const tree = latest.trees.find(tree => repositoryKey(tree.path) === key);
         // Never combine a newer listing with conflicting history or a stale dirty status.
         if (!tree || !matchesCheckout(snapshot, tree) || hasStaleStatus(snapshot, tree)) continue;
         apply({ ...snapshot, worktrees: latest.trees });
       } else {
+        excludeRemovedWorktrees(snapshot);
         apply(snapshot);
         latestListings.set(group, { version, trees: snapshot.worktrees });
         reconcileWorktrees(snapshot, group, missingTabs);
@@ -3191,6 +3203,7 @@ function App() {
       return worktrees === tab.worktrees ? tab : { ...tab, worktrees };
     }));
     if (closed.size) {
+      if (switchingWorktree?.stillCurrent()) for (const key of closed) switchingWorktree.removed.add(key);
       const nextRecent = recent().filter(path => !closed.has(repositoryKey(path)));
       setRecent(nextRecent); localStorage.setItem(recentKey, JSON.stringify(nextRecent));
       setWorktreeSelection(items => Object.fromEntries(Object.entries(items).filter(([, path]) => !closed.has(repositoryKey(path)))));
