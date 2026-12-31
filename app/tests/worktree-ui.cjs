@@ -750,6 +750,7 @@ async function main() {
   await page.waitForFunction(() => document.body.textContent.includes("Permission denied"));
   assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), external, "A permission error must not close or replace a live worktree");
   deniedPaths.delete(external);
+  await page.locator("button[title='Dismiss error']").click();
   // Keep an older missing-checkout status response in flight across both retries.
   await holdReply("repo_state", external);
   missingPaths.add(external);
