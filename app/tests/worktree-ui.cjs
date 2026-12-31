@@ -10,6 +10,8 @@ const primary = "C:/repos/app", topic = "C:/trees/topic", unopened = "C:/trees/u
 const worktrees = [primary, topic, unopened].map((path, index) => ({ path, branch: ["main", "topic", "unopened"][index], head: "1".repeat(40), bare: false, prunable: false, createdAt: (index + 1) * 100 }));
 worktrees[2].branch = "Detached HEAD";
 worktrees[1].mergedInto = "origin/main";
+const independentTrees = [{ ...worktrees[0], path: independent, branch: "independent" }];
+const snapshots = [];
 let topicStatus = [];
 let omitTopicFromSiblings = false;
 let topicDiffGate = null;
@@ -17,10 +19,11 @@ const transientIndex = [];
 const baselineLabels = new Map([["1", "topic"], ["2", "topic-next"], ["3", "topic-latest"], ["4", "topic-latest"], ["5", "topic-before-switch"], ["6", "topic-after-switch"]]);
 const patchContext = Array.from({ length: 300 }, (_, index) => ` unchanged line ${index}\n`).join("");
 const snapshot = repo => {
-  const tree = worktrees.find(tree => tree.path === repo);
-  const listed = repo === independent ? [{ ...worktrees[0], path: independent, branch: "independent" }]
+  const other = independentTrees.find(tree => tree.path === repo);
+  const tree = other ?? worktrees.find(tree => tree.path === repo);
+  const listed = other ? independentTrees
     : repo !== topic && omitTopicFromSiblings ? worktrees.filter(tree => tree.path !== topic) : worktrees;
-  return { path: repo, name: repo.split("/").pop(), repositoryName: "app", branch: tree?.branch ?? "independent", commonGitDir: repo === independent ? `${independent}/.git` : `${primary}/.git`, worktrees: listed, head: tree?.head ?? "1".repeat(40), status: statusByPath.get(repo) ?? (repo === topic ? topicStatus : []), refs: [], remotes: [], commits: [], hasMore: false };
+  return { path: repo, name: repo.split("/").pop(), repositoryName: "app", branch: tree?.branch ?? "independent", commonGitDir: other ? `${independent}/.git` : `${primary}/.git`, worktrees: listed, head: tree?.head ?? "1".repeat(40), status: statusByPath.get(repo) ?? (repo === topic ? topicStatus : []), refs: [], remotes: [], commits: [], hasMore: false };
 };
 let vite, browser;
 let releaseSnapshots = null;
@@ -81,6 +84,7 @@ async function main() {
       return "";
     }
     if (command === "repo_snapshot") {
+      snapshots.push(args.path);
       if (releaseSnapshots) await releaseSnapshots.promise;
       if (failNextSnapshot === args.path) { failNextSnapshot = null; throw new Error("Cannot open repository path: The system cannot find the file specified. (os error 2)"); }
       const result = snapshot(args.path);
@@ -98,7 +102,7 @@ async function main() {
       return result;
     }
     if (command === "repo_state") {
-      if (args.path !== independent && !worktrees.some(tree => tree.path === args.path)) throw new Error("fatal: not a git repository");
+      if (![...independentTrees, ...worktrees].some(tree => tree.path === args.path)) throw new Error("fatal: not a git repository");
       return snapshot(args.path);
     }
     if (command === "repo_watch") return new Promise(() => {});
@@ -953,8 +957,15 @@ async function main() {
     assert.deepEqual(await page.$$eval(`.worktree-tab[title='${topic}'] .worktree-name`, names => names.map(name => name.textContent)), expected);
     const metadata = await page.evaluate(() => localStorage.getItem("gitferry.worktreeMetadata"));
     if (recreated) {
-      const cached = JSON.parse(metadata)[latest.path.toLowerCase()].worktrees.filter(tree => tree.path === topic);
-      assert.deepEqual(cached.map(tree => [tree.branch, tree.head]), [["replacement", "9".repeat(40)]]);
+      for (const path of [primary, latest.path]) {
+        const cached = JSON.parse(metadata)[path.toLowerCase()].worktrees.filter(tree => tree.path === topic);
+        assert.deepEqual(cached.map(tree => [tree.branch, tree.head]), [["replacement", "9".repeat(40)]]);
+      }
+      await page.locator(`.worktree-tab[title='${primary}']`).click();
+      await page.waitForSelector(`.worktree-tab.active[title='${primary}']`);
+      assert.equal(await page.$eval(`.worktree-tab[title='${topic}'] .worktree-name`, name => name.textContent), "replacement");
+      await page.locator(`.worktree-tab[title='${latest.path}']`).click();
+      await page.waitForSelector(`.worktree-tab.active[title='${latest.path}']`);
     } else assert.ok(!metadata.includes(topic));
     missingPaths.delete(topic);
     worktrees.splice(1);
@@ -963,6 +974,35 @@ async function main() {
     await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "main" && !document.querySelector(".worktree-tabbar"));
     missingPaths.delete(latest.path);
   }
+  // Deleting a checkout in the background must not trigger verification in another repository.
+  const sibling = "C:/elsewhere/sibling";
+  independentTrees.push({ ...independentTrees[0], path: sibling, branch: "sibling" });
+  await page.locator(".repo-tab:nth-child(2) .tab-main").click();
+  await refresh();
+  await page.locator(`.worktree-tab[title='${sibling}']`).click();
+  await page.waitForSelector(`.worktree-tab.active[title='${sibling}']`);
+  await page.locator(`.worktree-tab[title='${independent}']`).click();
+  independentTrees.pop();
+  await holdReply("repo_snapshot", independent);
+  await refresh();
+  await waitHeld();
+  await page.locator(".repo-tab:first-child .tab-main").click();
+  worktrees.push(latest);
+  await refresh();
+  await holdReply("repo_snapshot", latest.path);
+  await page.locator(`.worktree-tab[title='${latest.path}']`).click();
+  await waitHeld();
+  snapshots.length = 0;
+  await releasePrevious();
+  await page.waitForFunction(path => !JSON.parse(localStorage.getItem("gitferry.openTabs")).includes(path), {}, sibling);
+  await releaseReply();
+  await page.waitForSelector(`.worktree-tab.active[title='${latest.path}']`);
+  assert.deepEqual(snapshots, [], "An unrelated removal must not delay the switch with another snapshot");
+  worktrees.pop();
+  missingPaths.add(latest.path);
+  await refresh();
+  await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "main" && !document.querySelector(".worktree-tabbar"));
+  missingPaths.delete(latest.path);
   assert.deepEqual(checkouts, [], "Recovery must not check out a branch or retry an action in another checkout");
   for (const mode of ["inline", "side"]) {
     const draftPath = `C:/trees/draft-${mode}`, tree = { ...worktrees[0], path: draftPath, branch: `draft-${mode}` };
