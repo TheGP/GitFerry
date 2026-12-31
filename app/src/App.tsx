@@ -1484,6 +1484,19 @@ function App() {
       ? items.map(tab => repositoryKey(tab.path) === repositoryKey(update.path) ? mergeRepo(tab, update) : tab) : [...items, update]);
     activateTab(update.path); selectWorking();
   }
+  async function openWorktreeSnapshot(path: string, stillCurrent: (snapshot: Repo) => boolean, open: (snapshot: Repo) => void) {
+    const started = snapshotVersion;
+    if (await loadWorktreeSnapshot(path, stillCurrent, open)) return true;
+    // A background refresh can win the read without completing the requested navigation.
+    const key = repositoryKey(path);
+    if ((appliedSnapshots.get(key) ?? 0) <= started) return false;
+    const tab = tabs().find(item => repositoryKey(item.path) === key);
+    if (!tab || tab.loading || tab.loadError || !stillCurrent(tab)) return false;
+    const tree = tab.worktrees?.find(item => repositoryKey(item.path) === key);
+    if (!tree || !matchesCheckout(tab, tree)) return false;
+    open(tab);
+    return true;
+  }
   async function recoverMissingWorktree(path: string, cause: unknown): Promise<boolean> {
     if (!isMissingRepository(cause)) return false;
     const current = tabs().find(tab => tab.path === path);
@@ -1501,7 +1514,7 @@ function App() {
     for (const candidate of new Set(candidates)) {
       if (repositoryKey(candidate) === repositoryKey(path)) continue;
       try {
-        const opened = await loadWorktreeSnapshot(candidate, update => activePath() === path && worktreeGroupKey(update) === group, update => {
+        const opened = await openWorktreeSnapshot(candidate, update => activePath() === path && !!repo()?.loadError && worktreeGroupKey(update) === group, update => {
           activateSnapshot(update);
           setNotice(`The previous checkout is unavailable. Opened ${update.branch} instead; no branch was changed.`);
         });
@@ -2223,7 +2236,7 @@ function App() {
           && repositoryKey(tree.path) !== repositoryKey(path));
         if (owner) {
           try {
-            await loadWorktreeSnapshot(owner.path, () => activePath() === path, update => {
+            await openWorktreeSnapshot(owner.path, () => activePath() === path, update => {
               if (update.branch !== operation.value.branch || worktreeGroupKey(update) !== worktreeGroupKey(current)) throw new Error("The branch checkout changed. Refresh and select it again.");
               activateSnapshot(update);
               setBranchMenu(false); setRefMenu(null);
@@ -3079,7 +3092,13 @@ function App() {
   async function loadWorktreeSnapshot(path: string, stillCurrent: (snapshot: Repo) => boolean, apply: (snapshot: Repo) => void, restoring = false) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const version = ++snapshotVersion;
-      const snapshot = await invoke<Repo>("repo_snapshot", { path, offset: 0, restoring: restoring && attempt === 0 });
+      let snapshot: Repo;
+      try {
+        snapshot = await invoke<Repo>("repo_snapshot", { path, offset: 0, restoring: restoring && attempt === 0 });
+      } catch (cause) {
+        if ((appliedSnapshots.get(repositoryKey(path)) ?? 0) > version) return false;
+        throw cause;
+      }
       const key = repositoryKey(snapshot.path);
       const current = () => stillCurrent(snapshot) && (appliedSnapshots.get(key) ?? 0) < version;
       if (!current()) return false;
