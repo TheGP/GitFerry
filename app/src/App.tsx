@@ -1117,17 +1117,32 @@ function App() {
     const started = snapshotVersion;
     const before = latestListings.get(group);
     const removed = new Set(pending.removed);
-    const current = pending.source && repositoryActive(snapshot)
-      ? await invoke<Repo>("repo_snapshot", { path: pending.source, offset: 0 }).catch(() => null) : null;
+    const readSource = async () => {
+      if (!pending.source || !repositoryActive(snapshot)) return;
+      const current = await invoke<Repo>("repo_snapshot", { path: pending.source, offset: 0 }).catch(() => null);
+      if (current && worktreeGroupKey(current) === group) return current.worktrees?.filter(tree => removed.has(repositoryKey(tree.path))) ?? [];
+    };
+    let checked = before;
+    let sourceTrees = await readSource();
     if (!pending.stillCurrent()) return;
+
+    // An earlier request can read Git later. Recheck once if it reports a conflicting checkout.
+    const conflicts = (listing: typeof before) => sourceTrees && listing && listing !== checked && listing.trees.some(tree =>
+      !tree.prunable && removed.has(repositoryKey(tree.path)) && !sourceTrees?.some(item =>
+        repositoryKey(item.path) === repositoryKey(tree.path) && !item.prunable && matchesCheckout(item, tree)));
+    const concurrent = latestListings.get(group);
+    if (concurrent && concurrent.version <= started && conflicts(concurrent)) {
+      checked = concurrent;
+      sourceTrees = await readSource();
+      if (!pending.stillCurrent()) return;
+    }
 
     // Apply only after the destination passes validation against any concurrent refresh.
     return (publish: boolean) => {
       const latest = latestListings.get(group);
       const listed = latest?.trees.filter(tree => pending.removed.has(repositoryKey(tree.path))) ?? [];
       // A deletion check started before verification may finish during it. Only verify paths known at the start.
-      const verified = current && worktreeGroupKey(current) === group && (latest?.version ?? 0) <= started
-        ? current.worktrees?.filter(tree => removed.has(repositoryKey(tree.path))) ?? [] : undefined;
+      const verified = (latest?.version ?? 0) <= started && !conflicts(latest) ? sourceTrees : undefined;
       pending.verified = verified;
       let replacements = listed;
       if (verified) {

@@ -1000,15 +1000,20 @@ async function main() {
   for (const order of ["stale-sibling", ...Object.keys(confirmations)]) {
     scenarios.push({ order, siblingFirst: true }, { order, siblingFirst: true, duringVerification: true });
   }
-  for (const alreadyOpen of [false, true]) for (const { order, siblingFirst, duringVerification } of scenarios) {
+  scenarios.push(
+    { order: "confirmed-sibling", sourceRead: "missing" },
+    { order: "confirmed-sibling", sourceRead: "old-branch" },
+    { order: "stale-sibling", sourceRead: "missing" },
+  );
+  for (const alreadyOpen of [false, true]) for (const { order, siblingFirst, duringVerification, sourceRead } of scenarios) {
     const confirmed = Boolean(confirmations[order]);
-    if (confirmed && alreadyOpen) continue; // An open destination supersedes the older sibling read.
+    if ((confirmed || sourceRead) && alreadyOpen) continue; // An open destination supersedes the older sibling read.
     const delayedSibling = confirmed || order === "stale-sibling";
     const refreshFirst = order !== "destination-first";
     const lateRecreation = confirmed || order === "late-recreation";
     const deletionLast = order === "deletion-last" || lateRecreation || siblingFirst;
-    const deleting = order === "deletion-first" || deletionLast || delayedSibling;
-    const recreated = order !== "stale-sibling" && (deleting || order === "recreated" || order === "rediscovered");
+    const deleting = !sourceRead && (order === "deletion-first" || deletionLast || delayedSibling);
+    const recreated = order !== "stale-sibling" && (confirmed || deleting || order === "recreated" || order === "rediscovered");
     if (delayedSibling) worktrees.push(other);
     if (deleting) worktrees.push(extra);
     worktrees.push(topicTree, { ...latest });
@@ -1075,7 +1080,17 @@ async function main() {
         await releaseReply();
       }
     }
-    if (deleting) {
+    if (sourceRead) {
+      // The sibling reports a checkout during verification. It may itself be stale.
+      if (sourceRead === "old-branch") worktrees.push(topicTree);
+      await holdReply("repo_snapshot", primary);
+      await releasePrevious();
+      await waitHeld();
+      if (sourceRead === "old-branch") worktrees.pop();
+      if (recreated) recreate();
+      await releaseSibling(1);
+      await releaseReply();
+    } else if (deleting) {
       // Hold the second deletion check across publication of the replacement.
       worktrees.splice(worktrees.indexOf(extra), 1);
       if (deletionLast && alreadyOpen) staleBranchPath = primary;
@@ -1099,7 +1114,7 @@ async function main() {
       await releaseReply();
       await page.waitForFunction(path => !JSON.parse(localStorage.getItem("gitferry.openTabs")).includes(path), {}, extra.path);
     }
-    if (refreshFirst && !deletionLast) await releaseReply();
+    if (refreshFirst && !deletionLast && !sourceRead) await releaseReply();
     await page.waitForSelector(`.worktree-tab.active[title='${latest.path}']`);
     if (repeatListing) assert.equal(snapshots.filter(path => path === latest.path).length - readsBefore, 2);
     const expected = recreated ? ["replacement"] : [];
