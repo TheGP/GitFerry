@@ -2238,19 +2238,21 @@ function App() {
         const owner = current.worktrees?.find(tree => tree.branch === operation.value.branch && !tree.bare && !tree.prunable
           && repositoryKey(tree.path) !== repositoryKey(path));
         if (owner) {
+          const changed = new Error("Branch changed. Refresh and select it again.");
           try {
-            const changed = "The branch checkout changed. Refresh and select it again.";
             const opened = await openWorktreeSnapshot(owner.path, () => activePath() === path, update => {
-              if (update.branch !== operation.value.branch || worktreeGroupKey(update) !== worktreeGroupKey(current)) throw new Error(changed);
+              if (update.branch !== operation.value.branch || worktreeGroupKey(update) !== worktreeGroupKey(current)) throw changed;
               activateSnapshot(update);
               setBranchMenu(false); setRefMenu(null);
               setNotice(`Opened ${update.branch} in its existing worktree. No branch was changed.`);
             });
-            if (!opened && activePath() === path) throw new Error(changed);
+            if (!opened && activePath() === path) throw changed;
           } catch (cause) {
             setBranchMenu(false); setRefMenu(null);
             await refresh(path);
-            if (activePath() === path) setError(`Could not open the worktree for ${operation.value.branch}: ${owner.path}\n${String(cause)}`, status.label, path);
+            if (activePath() !== path) return;
+            if (cause === changed) setError(changed.message);
+            else setError(`Could not open the worktree for ${operation.value.branch}: ${owner.path}\n${String(cause)}`, status.label, path);
           }
           return;
         }
