@@ -3152,7 +3152,7 @@ function App() {
     return Boolean(tree.mergedInto) && snapshot.status.length > 0;
   }
   async function loadWorktreeSnapshot(path: string, stillCurrent: (snapshot: Repo) => boolean, apply: (snapshot: Repo) => void, restoring = false) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    snapshotRead: for (let attempt = 0; attempt < 2; attempt++) {
       const version = ++snapshotVersion;
       let snapshot: Repo;
       try {
@@ -3204,10 +3204,21 @@ function App() {
         if (latestListings.get(group) !== latest) continue;
         if (useLatest) share?.();
       }
-      // A sibling update can replace a tab while its missing-folder check is in flight.
-      // Retry with the current listing before closing a potentially reopened checkout.
-      if (!useLatest && missingTabs.some(tab => tabs().some(item =>
-        item.path === tab.path && item !== tab && worktreeGroupKey(item) === group))) continue;
+      // A restore error or sibling update can replace a tab without changing Git's listing.
+      // Recheck each replaced tab once. Only a revived checkout needs a fresh listing.
+      if (!useLatest && missingTabs.length) {
+        const pending = new Map(missingTabs.map(tab => [tab.path, tab]));
+        while (pending.size) {
+          const replacement = tabs().find(tab => pending.has(tab.path) &&
+            tab !== pending.get(tab.path) && worktreeGroupKey(tab) === group);
+          if (!replacement) break;
+          const missing = await missingCheckout(replacement.path, false);
+          if (!current()) return false;
+          if (!missing || latestListings.get(group) !== latest) continue snapshotRead;
+          missingTabs.push(replacement);
+          pending.delete(replacement.path);
+        }
+      }
       apply(snapshot);
       if (!useLatest) {
         latestListings.set(group, { version, trees: snapshot.worktrees });
