@@ -541,6 +541,23 @@ async function main() {
   assert.equal(await page.$$eval(".worktree-tabbar", nodes => nodes.length), 0);
   await page.locator(".repo-tab:first-child .tab-main").click();
   await page.waitForFunction(() => document.querySelector(".worktree-tab.active")?.title === "C:/trees/topic");
+  // Retry supersedes a first-time open, including a late error from the destination.
+  for (const failOpen of [false, true]) {
+    if (failOpen) failNextSnapshot = unopened;
+    await holdReply("repo_snapshot", unopened);
+    await page.locator(`.worktree-tab[title='${unopened}']`).click();
+    await waitHeld();
+    missingPaths.add(topic);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.waitForSelector(".repo-startup button");
+    missingPaths.delete(topic);
+    await page.locator(".repo-startup button").click();
+    await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "topic");
+    await releaseReply();
+    assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), topic);
+    assert.equal(await page.$(".error-bar"), null, "A superseded open cannot report an error on the retried checkout");
+    assert.ok(!JSON.parse(await page.evaluate(() => localStorage.getItem("gitferry.openTabs"))).includes(unopened));
+  }
   await page.locator(`.worktree-tab[title='${unopened}']`).click();
   await page.waitForFunction(() => document.querySelector(".worktree-tab.active")?.title === "C:/trees/unopened");
   assert.equal(await page.$$eval(".repo-tab", nodes => nodes.length), 2);

@@ -1115,7 +1115,7 @@ function App() {
     const stillCurrent = () => request === worktreeRequest && activePath() === previous && (!opened || tabs().some(tab => tab.path === opened.path));
     if (previous !== (opened?.path ?? path)) switchingWorktree = stillCurrent;
     try {
-      if (!opened) return await openRepo(path);
+      if (!opened) return await openRepo(path, stillCurrent);
       const listed = (repositoryActive(opened) ? selectedWorktrees() : opened.worktrees)?.find(tree => repositoryKey(tree.path) === repositoryKey(path));
       if (listed && (listed.branch !== opened.branch || listed.head !== opened.head) && !opened.loading && !opened.loadError) {
         const refreshed = await refresh(opened.path, stillCurrent);
@@ -1425,12 +1425,14 @@ function App() {
       ? { ...item, branch: "Loading…", loading: true, loadError: undefined } : item));
     void restoreRepo(path);
   }
-  async function openRepo(path: string, expectedActive?: string) {
+  async function openRepo(path: string, stillCurrent = () => true) {
     if (!path.trim()) return;
     setBusy(true); setLoadingStatus("Opening repository…"); setError(""); setNotice("");
+    let applying = false;
     try {
       const result = await invoke<Repo>("repo_snapshot", { path: path.trim(), offset: 0 });
-      if (expectedActive !== undefined && activePath() !== expectedActive) return;
+      if (!stillCurrent()) return;
+      applying = true; // Activating the destination changes the path checked by stillCurrent.
       batch(() => {
         setTabs(current => current.some(item => repositoryKey(item.path) === repositoryKey(result.path)) ? current.map(item => repositoryKey(item.path) === repositoryKey(result.path) ? result : item) : [...current, result]);
         setActivePath(result.path); setScrollTop(0); setSearchQuery(""); setSearchInput(""); setSearchOpen(false);
@@ -1438,7 +1440,7 @@ function App() {
       });
       if (commitScroll) commitScroll.scrollTop = 0;
       saveRecent(result.path); saveTabs();
-    } catch (cause) { setError(String(cause)); }
+    } catch (cause) { if (applying || stillCurrent()) setError(String(cause)); }
     finally { setBusy(false); }
   }
   function showSshPrompt(prompt: SshPrompt) {
@@ -2277,7 +2279,7 @@ function App() {
       if (operation.kind === "add_worktree") {
         setRefMenu(null); setBranchMenu(false);
         await refresh(path);
-        if (activePath() === path) await openRepo(operation.value.path, path);
+        if (activePath() === path) await openRepo(operation.value.path, () => activePath() === path);
         return;
       }
       if (operation.kind === "remove_worktree" || operation.kind === "forget_worktree") {
