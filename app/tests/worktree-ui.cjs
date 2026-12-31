@@ -1023,7 +1023,7 @@ async function main() {
     { order: "stale-sibling", sourceRead: "replacement", retry: "duplicate" },
     { order: "stale-sibling", sourceRead: "missing", retry: "changed" },
   );
-  for (const companion of ["foreign-first", "foreign-last", "prunable", "missing-directory", "enclosing", "omitted-recreated", "omitted-deleted"]) {
+  for (const companion of ["foreign-first", "foreign-last", "prunable", "missing-directory", "enclosing", "omitted-recreated", "omitted-deleted", "omitted-denied"]) {
     scenarios.push({ order: "confirmed-sibling", sourceRead: "missing", failRetry: true, companion });
   }
   for (const alreadyOpen of [false, true]) for (const { order, siblingFirst, duringVerification, sourceRead, retry, failRetry, companion } of scenarios) {
@@ -1059,6 +1059,7 @@ async function main() {
     omitTopicFromSiblings = false;
     // Main loses both checkouts. The delayed sibling can omit the second path entirely.
     const omitted = companion?.startsWith("omitted-");
+    const denied = companion === "omitted-denied";
     const stale = { ...extra, prunable: ["prunable", "missing-directory", "enclosing"].includes(companion) };
     if (companion === "foreign-last") worktrees.push(stale);
     else if (companion && !omitted) worktrees.splice(worktrees.indexOf(topicTree), 0, companion === "missing-directory" ? extra : stale);
@@ -1120,7 +1121,7 @@ async function main() {
       // With no creation time, identical registrations can straddle a real deletion.
       if (siblingFirst) await releaseSibling(2);
       if (sourceRead === "old-branch") worktrees.push(topicTree);
-      if (companion === "omitted-deleted") worktrees.push(extra);
+      if (companion === "omitted-deleted" || denied) worktrees.push(extra);
       if (stale.prunable) worktrees.push(stale);
       if (companion === "missing-directory") missingPaths.add(extra.path);
       if (companion === "enclosing") enclosingCheckout = extra.path;
@@ -1131,9 +1132,9 @@ async function main() {
       const recreateDuringRetry = retry === "changed" || retry === "undated" && confirmed && !siblingFirst;
       if (confirmed && !recreateDuringRetry) recreate();
       if (companion === "omitted-recreated") worktrees.push(extra);
-      else if (companion === "omitted-deleted") {
+      else if (companion === "omitted-deleted" || denied) {
         worktrees.splice(worktrees.indexOf(extra), 1);
-        missingPaths.add(extra.path);
+        (denied ? deniedPaths : missingPaths).add(extra.path);
       } else if (companion && !stale.prunable) {
         worktrees.push(stale);
         independentTrees.push(extra); // A direct read finds a different repository at this path.
@@ -1182,9 +1183,9 @@ async function main() {
     const expected = recreated ? [expectedTree.branch] : [];
     assert.deepEqual(await page.$$eval(`.worktree-tab[title='${topic}'] .worktree-name`, names => names.map(name => name.textContent)), expected);
     const metadata = await page.evaluate(() => JSON.parse(localStorage.getItem("gitferry.worktreeMetadata")));
-    if (companion) missingPaths.delete(extra.path);
+    if (companion) (denied ? deniedPaths : missingPaths).delete(extra.path);
     enclosingCheckout = null;
-    if (stale.prunable || companion === "omitted-recreated") {
+    if (stale.prunable || companion === "omitted-recreated" || denied) {
       assert.equal(await page.$eval(`.worktree-tab[title='${extra.path}'] .worktree-name`, name => name.textContent), extra.branch);
       assert.equal(Boolean(await page.$(`.worktree-tab[title='${extra.path}'] .worktree-unavailable`)), stale.prunable);
       for (const path of [primary, latest.path]) {

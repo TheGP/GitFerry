@@ -7,6 +7,15 @@ const primary = { path: "C:/repos/app", name: "app", repositoryName: "app", bran
 const topic = { ...primary, path: "C:/trees/topic", name: "topic", branch: "topic" };
 const other = { ...primary, path: "C:/other/app", commonGitDir: "C:/other/app/.git", worktrees: [] };
 
+test("verification keeps a live registration on permission denial and drops it on confirmed absence", async () => {
+  const removed = new Map([[repositoryKey(topic.path), topic.path]]);
+  const live = primary.worktrees[1];
+  const verify = (result: null | undefined) =>
+    verifyRemovedWorktrees(removed, [live], worktreeGroupKey(primary), () => true, async () => result);
+  assert.deepEqual(await verify(undefined), [live]);
+  assert.deepEqual(await verify(null), []);
+});
+
 test("a foreign checkout at the exact path supersedes an unavailable registration", async () => {
   const stale = { ...primary.worktrees[1], prunable: true };
   const removed = new Map([[repositoryKey(topic.path), topic.path]]);
