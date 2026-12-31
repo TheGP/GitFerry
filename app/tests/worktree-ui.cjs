@@ -1005,17 +1005,20 @@ async function main() {
     { order: "confirmed-sibling", sourceRead: "missing" },
     { order: "confirmed-sibling", sourceRead: "old-branch" },
     { order: "stale-sibling", sourceRead: "missing" },
-    { order: "stale-sibling", sourceRead: "missing", retry: "failed" },
-    { order: "confirmed-sibling", sourceRead: "missing", retry: "failed" },
-    { order: "confirmed-sibling", sourceRead: "old-branch", retry: "failed" },
+    { order: "stale-sibling", sourceRead: "missing", failRetry: true },
+    { order: "stale-sibling", sourceRead: "missing", retry: "deleted-again", failRetry: true },
+    { order: "confirmed-sibling", sourceRead: "missing", failRetry: true },
+    { order: "confirmed-sibling", sourceRead: "old-branch", failRetry: true },
     { order: "confirmed-sibling", sourceRead: "missing", retry: "undated", siblingFirst: true },
     { order: "stale-sibling", sourceRead: "missing", retry: "undated", siblingFirst: true },
     { order: "confirmed-sibling", sourceRead: "missing", retry: "undated" },
     { order: "stale-sibling", sourceRead: "missing", retry: "undated" },
+    { order: "confirmed-sibling", sourceRead: "missing", retry: "undated", failRetry: true },
+    { order: "stale-sibling", sourceRead: "missing", retry: "undated", failRetry: true },
     { order: "stale-sibling", sourceRead: "replacement", retry: "duplicate" },
     { order: "stale-sibling", sourceRead: "missing", retry: "changed" },
   );
-  for (const alreadyOpen of [false, true]) for (const { order, siblingFirst, duringVerification, sourceRead, retry } of scenarios) {
+  for (const alreadyOpen of [false, true]) for (const { order, siblingFirst, duringVerification, sourceRead, retry, failRetry } of scenarios) {
     const confirmed = Boolean(confirmations[order]);
     if ((confirmed || sourceRead) && alreadyOpen) continue; // An open destination supersedes the older sibling read.
     const delayedSibling = confirmed || order === "stale-sibling";
@@ -1055,7 +1058,7 @@ async function main() {
       const index = worktrees.indexOf(topicTree);
       if (confirmed) worktrees[index] = confirmations[order];
       if (retry === "undated") worktrees[index] = undated;
-      if (sibling === extra && retry === "changed") worktrees[index] = replacement;
+      if (retry === "deleted-again" || (sibling === extra && retry === "changed")) worktrees[index] = replacement;
       await refresh();
       await waitHeld();
       worktrees[index] = topicTree;
@@ -1110,7 +1113,6 @@ async function main() {
       if (confirmed && !recreateDuringRetry) recreate();
       if (siblingFirst) await releaseSibling(1, extra);
       else await releaseSibling(siblings.length);
-      if (retry === "failed") failNextSnapshot = primary;
       if (secondSibling && !siblingFirst) {
         // A repeat of the same stale checkout must not invalidate the retry. A new one must.
         await holdReply("repo_snapshot", primary);
@@ -1119,6 +1121,7 @@ async function main() {
         if (recreateDuringRetry) recreate();
         await releaseSibling(1, extra);
       }
+      if (failRetry) failNextSnapshot = primary;
       await releaseReply();
     } else if (deleting) {
       // Hold the second deletion check across publication of the replacement.
@@ -1146,7 +1149,7 @@ async function main() {
     }
     if (refreshFirst && !deletionLast && !sourceRead) await releaseReply();
     await page.waitForSelector(`.worktree-tab.active[title='${latest.path}']`);
-    if (retry === "failed") assert.equal(failNextSnapshot, null);
+    if (failRetry) assert.equal(failNextSnapshot, null);
     if (repeatListing) assert.equal(snapshots.filter(path => path === latest.path).length - readsBefore, 2);
     const expectedTree = retry === "undated" ? undated : order === "newer-sibling" ? confirmations[order] : replacement;
     const expected = recreated ? [expectedTree.branch] : [];
