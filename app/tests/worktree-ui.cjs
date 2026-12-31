@@ -551,6 +551,29 @@ async function main() {
   assert.equal(result.error, null);
   assert.equal(result.result.repositories.length, 4);
   assert.deepEqual(result.result.repositories.map(repo => repo.path).sort(), [primary, topic, unopened, independent].sort());
+  // A missing source must not redirect a pending switch to the first available checkout.
+  for (const missingFirst of [false, true]) {
+    topicTree.branch = missingFirst ? "topic" : "topic-next";
+    await refresh();
+    await page.waitForFunction((path, branch) => document.querySelector(`.worktree-tab[title='${path}'] .worktree-name`)?.textContent === branch, {}, topic, topicTree.branch);
+    await holdReply("repo_state", unopened);
+    missingPaths.add(unopened);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await waitHeld();
+    missingPaths.delete(unopened);
+    await holdReply("repo_snapshot", topic);
+    await page.locator(`.worktree-tab[title='${topic}']`).click();
+    await waitHeld();
+    if (missingFirst) {
+      await releasePrevious();
+      await page.waitForSelector(".repo-startup button");
+    }
+    await releaseReply();
+    await page.waitForFunction(path => document.querySelector(".worktree-tab.active")?.title === path, {}, topic);
+    if (!missingFirst) await releaseReply();
+    assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), topic, "The selected worktree wins in either response order");
+    await page.locator(`.worktree-tab[title='${unopened}']`).click();
+  }
   let release;
   releaseSnapshots = { promise: new Promise(resolve => { release = resolve; }) };
   await page.reload();

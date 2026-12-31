@@ -1107,19 +1107,25 @@ function App() {
     saveTabs();
   }
   let worktreeRequest = 0;
+  let switchingWorktree: (() => boolean) | undefined;
   async function activateWorktree(path: string) {
     const request = ++worktreeRequest;
+    const previous = activePath();
     const opened = tabs().find(tab => repositoryKey(tab.path) === repositoryKey(path));
-    if (!opened) return openRepo(path);
-    const listed = (repositoryActive(opened) ? selectedWorktrees() : opened.worktrees)?.find(tree => repositoryKey(tree.path) === repositoryKey(path));
-    if (listed && (listed.branch !== opened.branch || listed.head !== opened.head) && !opened.loading && !opened.loadError) {
-      const previous = activePath();
-      const stillCurrent = () => request === worktreeRequest && activePath() === previous && tabs().some(tab => tab.path === opened.path);
-      const refreshed = await refresh(opened.path, stillCurrent);
-      if (!stillCurrent()) return;
-      if (!refreshed) { setError(`Could not refresh the worktree at ${path}. Try opening it again.`, "Opening worktree"); return; }
+    const stillCurrent = () => request === worktreeRequest && activePath() === previous && (!opened || tabs().some(tab => tab.path === opened.path));
+    if (previous !== (opened?.path ?? path)) switchingWorktree = stillCurrent;
+    try {
+      if (!opened) return await openRepo(path);
+      const listed = (repositoryActive(opened) ? selectedWorktrees() : opened.worktrees)?.find(tree => repositoryKey(tree.path) === repositoryKey(path));
+      if (listed && (listed.branch !== opened.branch || listed.head !== opened.head) && !opened.loading && !opened.loadError) {
+        const refreshed = await refresh(opened.path, stillCurrent);
+        if (!stillCurrent()) return;
+        if (!refreshed) { setError(`Could not refresh the worktree at ${path}. Try opening it again.`, "Opening worktree"); return; }
+      }
+      activateTab(opened.path);
+    } finally {
+      if (switchingWorktree === stillCurrent) switchingWorktree = undefined;
     }
-    activateTab(opened.path);
   }
   createEffect(() => { tabs(); requestAnimationFrame(updateTabScroll); });
   createEffect(() => { activePath(); requestAnimationFrame(revealActiveTab); });
@@ -1514,7 +1520,8 @@ function App() {
       return true;
     }
     setTabs(items => items.map(tab => tab.path === path ? { ...tab, loading: false, loadError: `This checkout is unavailable. Select another worktree or reopen its folder.\n${String(cause)}` } : tab));
-    if (activePath() !== path) return true;
+    // Keep Retry available, but let the user's pending checkout win over automatic fallback.
+    if (activePath() !== path || switchingWorktree?.()) return true;
     const request = worktreeRequest;
     const stillRecovering = () => request === worktreeRequest && activePath() === path && Boolean(repo()?.loadError);
     const group = worktreeGroupKey(current);
