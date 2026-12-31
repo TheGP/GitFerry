@@ -984,10 +984,15 @@ async function main() {
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("gitferry.openTabs"))), [primary, independent]);
   assert.equal(snapshots.filter(path => path === primary).length, 1);
   const other = { ...topicTree, path: "C:/trees/other", branch: "other" };
-  const replacement = { ...topicTree, branch: "replacement", head: "9".repeat(40) };
+  const replacement = { ...topicTree, branch: "replacement", head: "9".repeat(40), createdAt: 600, mergedInto: null };
+  const confirmations = {
+    "confirmed-sibling": replacement,
+    "older-sibling": { ...replacement, createdAt: 500, mergedInto: "origin/main" },
+    "newer-sibling": { ...replacement, createdAt: 700, mergedInto: "origin/main" },
+  };
   // A refresh from main discovers that the source vanished during a worktree switch.
-  for (const alreadyOpen of [false, true]) for (const order of ["refresh-first", "destination-first", "recreated", "rediscovered", "deletion-first", "deletion-last", "late-recreation", "stale-sibling", "confirmed-sibling"]) {
-    const confirmed = order === "confirmed-sibling";
+  for (const alreadyOpen of [false, true]) for (const order of ["refresh-first", "destination-first", "recreated", "rediscovered", "deletion-first", "deletion-last", "late-recreation", "stale-sibling", ...Object.keys(confirmations)]) {
+    const confirmed = Boolean(confirmations[order]);
     if (confirmed && alreadyOpen) continue; // An open destination supersedes the older sibling read.
     const delayedSibling = confirmed || order === "stale-sibling";
     const refreshFirst = order !== "destination-first";
@@ -1019,10 +1024,10 @@ async function main() {
       await holdReply("repo_snapshot", other.path);
       // The independent read can report the old checkout or confirm the recreated one.
       other.branch = "refreshed";
-      if (confirmed) worktrees[worktrees.indexOf(topicTree)] = replacement;
+      if (confirmed) worktrees[worktrees.indexOf(topicTree)] = confirmations[order];
       await refresh();
       await waitHeld();
-      if (confirmed) worktrees[worktrees.indexOf(replacement)] = topicTree;
+      if (confirmed) worktrees[worktrees.indexOf(confirmations[order])] = topicTree;
       other.branch = "other";
     }
     await page.locator(`.worktree-tab[title='${topic}']`).click();
@@ -1077,9 +1082,11 @@ async function main() {
       assertUncached(metadata, extra.path);
     }
     if (recreated) {
+      const expectedTree = order === "newer-sibling" ? confirmations[order] : replacement;
+      assert.equal(Boolean(await page.$(`.worktree-tab[title='${topic}'] .worktree-merged`)), Boolean(expectedTree.mergedInto));
       for (const path of [primary, latest.path]) {
         const cached = metadata[repositoryKey(path)].worktrees.filter(tree => repositoryKey(tree.path) === repositoryKey(topic));
-        assert.deepEqual(cached.map(tree => [tree.branch, tree.head]), [["replacement", "9".repeat(40)]]);
+        assert.deepEqual(cached, [expectedTree]);
       }
       await page.locator(`.worktree-tab[title='${primary}']`).click();
       await page.waitForSelector(`.worktree-tab.active[title='${primary}']`);

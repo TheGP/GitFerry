@@ -3204,7 +3204,10 @@ function App() {
           const path = repositoryKey(tree.path);
           if (tree.prunable || registered.has(path)) continue;
           const listed = latest.trees.find(item => repositoryKey(item.path) === path);
-          if (listed && matchesCheckout(tree, listed)) snapshot.worktrees.push(listed);
+          if (!listed || !matchesCheckout(tree, listed)) continue;
+          // A recreated checkout can reuse its path, branch and HEAD but have a different merge badge.
+          const verifiedIsNewer = tree.createdAt != null && listed.createdAt != null && tree.createdAt > listed.createdAt;
+          snapshot.worktrees.push(verifiedIsNewer ? tree : listed);
         }
       }
       if (switchingWorktree?.group === group && switchingWorktree.removed.size) {
