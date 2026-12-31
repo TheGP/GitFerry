@@ -3204,6 +3204,10 @@ function App() {
         if (latestListings.get(group) !== latest) continue;
         if (useLatest) share?.();
       }
+      // A sibling update can replace a tab while its missing-folder check is in flight.
+      // Retry with the current listing before closing a potentially reopened checkout.
+      if (!useLatest && missingTabs.some(tab => tabs().some(item =>
+        item.path === tab.path && item !== tab && worktreeGroupKey(item) === group))) continue;
       apply(snapshot);
       if (!useLatest) {
         latestListings.set(group, { version, trees: snapshot.worktrees });

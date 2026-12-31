@@ -910,19 +910,23 @@ async function main() {
   await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "main" && !document.querySelector(".worktree-tabbar"));
   assert.ok(!JSON.parse(await page.evaluate(() => localStorage.getItem("gitferry.openTabs"))).includes(external), "An externally removed checkout cannot remain active or return after restart");
   // A refresh from main discovers that the source vanished during a worktree switch.
-  for (const alreadyOpen of [false, true]) for (const order of ["refresh-first", "destination-first", "recreated", "rediscovered"]) {
+  const extra = { ...topicTree, path: "C:/trees/extra", branch: "extra" };
+  for (const alreadyOpen of [false, true]) for (const order of ["refresh-first", "destination-first", "recreated", "rediscovered", "deletion-first", "deletion-last"]) {
     const refreshFirst = order !== "destination-first";
-    const recreated = order === "recreated" || order === "rediscovered";
+    const deleting = order === "deletion-first" || order === "deletion-last";
+    const recreated = deleting || order === "recreated" || order === "rediscovered";
+    if (deleting) worktrees.push(extra);
     worktrees.push(topicTree, { ...latest });
     await refresh();
     await page.waitForSelector(`.worktree-tab[title='${topic}']`);
-    if (alreadyOpen) {
-      await page.locator(`.worktree-tab[title='${latest.path}']`).click();
-      await page.waitForSelector(`.worktree-tab.active[title='${latest.path}']`);
+    for (const path of [deleting && extra.path, alreadyOpen && latest.path]) {
+      if (!path) continue;
+      await page.locator(`.worktree-tab[title='${path}']`).click();
+      await page.waitForSelector(`.worktree-tab.active[title='${path}']`);
       await page.locator(`.worktree-tab[title='${primary}']`).click();
       await page.waitForSelector(`.worktree-tab.active[title='${primary}']`);
-      worktrees.at(-1).branch = "changed-while-inactive";
     }
+    if (alreadyOpen) worktrees.at(-1).branch = "changed-while-inactive";
     omitTopicFromSiblings = true;
     await holdReply("repo_snapshot", primary);
     await refresh();
@@ -951,11 +955,28 @@ async function main() {
       await refresh();
       await page.waitForFunction(path => document.querySelector(`.worktree-tab[title='${path}'] .worktree-name`)?.textContent === "replacement", {}, topic);
     }
-    if (refreshFirst) await releaseReply();
+    if (deleting) {
+      // Hold the second deletion check across publication of the replacement.
+      worktrees.splice(worktrees.indexOf(extra), 1);
+      await holdReply("repo_state", extra.path);
+      await refresh();
+      await waitHeld();
+      if (order === "deletion-last") {
+        await releasePrevious();
+        await page.waitForSelector(`.worktree-tab.active[title='${latest.path}']`);
+      }
+      await releaseReply();
+      await page.waitForFunction(path => !JSON.parse(localStorage.getItem("gitferry.openTabs")).includes(path), {}, extra.path);
+    }
+    if (refreshFirst && order !== "deletion-last") await releaseReply();
     await page.waitForSelector(`.worktree-tab.active[title='${latest.path}']`);
     const expected = recreated ? ["replacement"] : [];
     assert.deepEqual(await page.$$eval(`.worktree-tab[title='${topic}'] .worktree-name`, names => names.map(name => name.textContent)), expected);
     const metadata = await page.evaluate(() => localStorage.getItem("gitferry.worktreeMetadata"));
+    if (deleting) {
+      assert.equal(await page.$(`.worktree-tab[title='${extra.path}']`), null);
+      assert.ok(!metadata.includes(extra.path));
+    }
     if (recreated) {
       for (const path of [primary, latest.path]) {
         const cached = JSON.parse(metadata)[path.toLowerCase()].worktrees.filter(tree => tree.path === topic);
