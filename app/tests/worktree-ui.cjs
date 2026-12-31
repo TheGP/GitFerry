@@ -984,19 +984,23 @@ async function main() {
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("gitferry.openTabs"))), [primary, independent]);
   assert.equal(snapshots.filter(path => path === primary).length, 1);
   const other = { ...topicTree, path: "C:/trees/other", branch: "other" };
+  const replacement = { ...topicTree, branch: "replacement", head: "9".repeat(40) };
   // A refresh from main discovers that the source vanished during a worktree switch.
-  for (const alreadyOpen of [false, true]) for (const order of ["refresh-first", "destination-first", "recreated", "rediscovered", "deletion-first", "deletion-last", "late-recreation", "stale-sibling"]) {
+  for (const alreadyOpen of [false, true]) for (const order of ["refresh-first", "destination-first", "recreated", "rediscovered", "deletion-first", "deletion-last", "late-recreation", "stale-sibling", "confirmed-sibling"]) {
+    const confirmed = order === "confirmed-sibling";
+    if (confirmed && alreadyOpen) continue; // An open destination supersedes the older sibling read.
+    const delayedSibling = confirmed || order === "stale-sibling";
     const refreshFirst = order !== "destination-first";
-    const deletionLast = order === "deletion-last" || order === "late-recreation";
-    const staleSibling = order === "stale-sibling";
-    const deleting = order === "deletion-first" || deletionLast || staleSibling;
-    const recreated = !staleSibling && (deleting || order === "recreated" || order === "rediscovered");
-    if (staleSibling) worktrees.push(other);
+    const lateRecreation = confirmed || order === "late-recreation";
+    const deletionLast = order === "deletion-last" || lateRecreation;
+    const deleting = order === "deletion-first" || deletionLast || delayedSibling;
+    const recreated = order !== "stale-sibling" && (deleting || order === "recreated" || order === "rediscovered");
+    if (delayedSibling) worktrees.push(other);
     if (deleting) worktrees.push(extra);
     worktrees.push(topicTree, { ...latest });
     await refresh();
     await page.waitForSelector(`.worktree-tab[title='${topic}']`);
-    for (const path of [staleSibling && other.path, deleting && extra.path, alreadyOpen && latest.path]) {
+    for (const path of [delayedSibling && other.path, deleting && extra.path, alreadyOpen && latest.path]) {
       if (!path) continue;
       await page.locator(`.worktree-tab[title='${path}']`).click();
       await page.waitForSelector(`.worktree-tab.active[title='${path}']`);
@@ -1008,14 +1012,18 @@ async function main() {
     await holdReply("repo_snapshot", primary);
     await refresh();
     await waitHeld();
-    // The destination and any delayed sibling captured their listings before the source disappeared.
     omitTopicFromSiblings = false;
-    if (staleSibling) {
+    if (delayedSibling) {
       await page.locator(`.worktree-tab[title='${other.path}']`).click();
       await page.waitForSelector(`.worktree-tab.active[title='${other.path}']`);
       await holdReply("repo_snapshot", other.path);
+      // The independent read can report the old checkout or confirm the recreated one.
+      other.branch = "refreshed";
+      if (confirmed) worktrees[worktrees.indexOf(topicTree)] = replacement;
       await refresh();
       await waitHeld();
+      if (confirmed) worktrees[worktrees.indexOf(replacement)] = topicTree;
+      other.branch = "other";
     }
     await page.locator(`.worktree-tab[title='${topic}']`).click();
     await page.waitForFunction(path => document.querySelector(".worktree-tab.active")?.title === path, {}, topic);
@@ -1024,7 +1032,7 @@ async function main() {
     await waitHeld();
     worktrees.splice(worktrees.indexOf(topicTree), 1);
     missingPaths.add(topic);
-    if (refreshFirst) await releasePrevious(staleSibling ? 2 : 1);
+    if (refreshFirst) await releasePrevious(delayedSibling ? 2 : 1);
     else {
       await releaseReply();
       await page.waitForFunction(path => document.querySelector(".worktree-tab.active")?.title === path, {}, latest.path);
@@ -1033,9 +1041,9 @@ async function main() {
     await page.waitForFunction(path => !JSON.parse(localStorage.getItem("gitferry.openTabs")).includes(path), {}, topic);
     const recreate = () => {
       missingPaths.delete(topic);
-      worktrees.push({ ...topicTree, branch: "replacement", head: "9".repeat(40) });
+      worktrees.push(replacement);
     };
-    if (recreated && order !== "late-recreation") recreate();
+    if (recreated && !lateRecreation) recreate();
     if (order === "rediscovered") {
       await refresh();
       await page.waitForFunction(path => document.querySelector(`.worktree-tab[title='${path}'] .worktree-name`)?.textContent === "replacement", {}, topic);
@@ -1047,14 +1055,14 @@ async function main() {
       await holdReply("repo_state", extra.path);
       await refresh();
       await waitHeld();
-      if (staleSibling) {
-        await releasePrevious(2);
-        await page.waitForSelector(`.worktree-tab[title='${topic}']`);
-      }
-      if (order === "late-recreation") recreate();
+      if (lateRecreation) recreate();
       if (deletionLast) {
         await releasePrevious();
         await page.waitForSelector(`.worktree-tab.active[title='${latest.path}']`);
+      }
+      if (delayedSibling) {
+        await releasePrevious(confirmed ? 1 : 2);
+        await page.waitForFunction(key => JSON.parse(localStorage.getItem("gitferry.worktreeMetadata"))[key]?.branch === "refreshed", {}, repositoryKey(other.path));
       }
       await releaseReply();
       await page.waitForFunction(path => !JSON.parse(localStorage.getItem("gitferry.openTabs")).includes(path), {}, extra.path);

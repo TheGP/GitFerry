@@ -3142,10 +3142,10 @@ function App() {
     }
     return check;
   }
-  function matchesCheckout(snapshot: Repo, tree: Worktree) {
+  function matchesCheckout(snapshot: Repo | Worktree, tree: Worktree) {
     // Git lists an unborn branch with an all-zero HEAD.
-    const head = tree.head && /^0+$/.test(tree.head) ? null : tree.head;
-    return !tree.prunable && tree.branch === snapshot.branch && head === snapshot.head;
+    const head = (hash: string | null) => hash && /^0+$/.test(hash) ? null : hash;
+    return !tree.prunable && tree.branch === snapshot.branch && head(tree.head) === head(snapshot.head);
   }
   function hasStaleStatus(snapshot: Repo, tree: Worktree) {
     // A newer merge badge confirms that the working tree was clean.
@@ -3201,7 +3201,10 @@ function App() {
       } else if (latest && latest !== beforeChecks && pendingSwitch?.group === group && pendingSwitch.verified) {
         // Only keep replacements verified by this switch. A delayed sibling can still list a deleted path.
         for (const tree of pendingSwitch.verified) {
-          if (latest.trees.includes(tree) && !registered.has(repositoryKey(tree.path))) snapshot.worktrees.push(tree);
+          const path = repositoryKey(tree.path);
+          if (tree.prunable || registered.has(path)) continue;
+          const listed = latest.trees.find(item => repositoryKey(item.path) === path);
+          if (listed && matchesCheckout(tree, listed)) snapshot.worktrees.push(listed);
         }
       }
       if (switchingWorktree?.group === group && switchingWorktree.removed.size) {
