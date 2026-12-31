@@ -93,7 +93,7 @@ async function main() {
         { name: "feature/other", kind: "branch", target: "1".repeat(40), isHead: false },
         ...["remote", "tag", "stash", "submodule"].map(kind => ({ name: kind === "remote" ? "origin/main" : "entry", kind, target: "1".repeat(40), isHead: false })),
       ];
-      if (showBranchRefs) result.refs = [{ name: "main", kind: "branch", target: "1".repeat(40), isHead: result.branch === "main" }];
+      if (showBranchRefs) result.refs = [{ name: worktrees[0].branch, kind: "branch", target: worktrees[0].head, isHead: result.branch === worktrees[0].branch }];
       if (showMaster) result.refs.push({ name: "master", kind: "branch", target: result.head, isHead: result.branch === "master" });
       return result;
     }
@@ -750,6 +750,57 @@ async function main() {
   await page.waitForFunction(() => document.body.textContent.includes("Permission denied"));
   assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), external, "A permission error must not close or replace a live worktree");
   deniedPaths.delete(external);
+  // Retry supersedes the previous recovery even when Retry itself fails.
+  failNextSnapshot = external;
+  await holdReply("repo_snapshot", primary);
+  await refresh();
+  await waitHeld();
+  deniedPaths.add(external);
+  await page.locator(".repo-startup button").click();
+  await page.waitForFunction(() => document.querySelector(".repo-startup")?.textContent.includes("Permission denied"));
+  await releaseReply();
+  assert.equal(await page.evaluate(() => localStorage.getItem("gitferry.activeTab")), external);
+  deniedPaths.delete(external);
+  // A newer restore wins the destination read, then a sibling observes another change.
+  for (const branch of ["moved", "cleaned"]) {
+    worktrees[0].branch = branch;
+    staleBranchPath = primary;
+    await holdReply("repo_snapshot", primary, true);
+    await page.reload();
+    await waitHeld();
+    await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "external-topic");
+    await holdReply("repo_snapshot", primary);
+    await page.locator(".branch-chip").click();
+    await page.locator(`.branch-menu-row > button:first-child::-p-text(${branch})`).click();
+    await waitHeld();
+    statusByPath.set(primary, [{ path: "discarded.txt", index: " ", worktree: "M" }]);
+    await releasePrevious();
+    await page.waitForFunction(name => JSON.parse(localStorage.getItem("gitferry.worktreeMetadata"))["c:/repos/app"].branch === name, {}, branch);
+    statusByPath.delete(primary);
+    if (branch === "moved") worktrees[0].branch = "replacement";
+    else worktrees[0].mergedInto = "origin/main";
+    await refresh();
+    await page.waitForFunction(path => {
+      const tree = JSON.parse(localStorage.getItem("gitferry.worktreeMetadata"))[path].worktrees[0];
+      return tree.branch === "replacement" || tree.mergedInto;
+    }, {}, external.toLowerCase());
+    if (branch === "moved") {
+      await releaseReply();
+      await page.waitForFunction(() => document.body.textContent.includes("Refresh and select it again"));
+      assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), external);
+    } else {
+      await holdReply("repo_snapshot", primary);
+      await releasePrevious();
+      await waitHeld();
+      assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), external, "Do not open a stale dirty checkout while verifying it");
+      await releaseReply();
+      await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "cleaned");
+      assert.equal(await page.$(".summary-diff-card"), null);
+      delete worktrees[0].mergedInto;
+      await page.locator(`.worktree-tab[title='${external}']`).click();
+    }
+  }
+  worktrees[0].branch = "main";
   // Let a startup retry verify main before the older recovery read comes back.
   staleBranchPath = primary;
   await holdReply("repo_snapshot", primary, true);

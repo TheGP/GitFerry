@@ -1412,6 +1412,7 @@ function App() {
     }
   }
   function retryRestoredRepo(path: string) {
+    worktreeRequest++;
     setTabs(current => current.map(item => item.path === path
       ? { ...item, branch: "Loading…", loading: true, loadError: undefined } : item));
     void restoreRepo(path);
@@ -1494,6 +1495,7 @@ function App() {
     if (!tab || tab.loading || tab.loadError || !stillCurrent(tab)) return false;
     const tree = tab.worktrees?.find(item => repositoryKey(item.path) === key);
     if (!tree || !matchesCheckout(tab, tree)) return false;
+    if (hasStaleStatus(tab, tree)) return loadWorktreeSnapshot(path, stillCurrent, open);
     open(tab);
     return true;
   }
@@ -1508,20 +1510,21 @@ function App() {
     }
     setTabs(items => items.map(tab => tab.path === path ? { ...tab, loading: false, loadError: `This checkout is unavailable. Select another worktree or reopen its folder.\n${String(cause)}` } : tab));
     if (activePath() !== path) return true;
+    const request = worktreeRequest;
+    const stillRecovering = () => request === worktreeRequest && activePath() === path && Boolean(repo()?.loadError);
     const group = worktreeGroupKey(current);
     const candidates = [...(current.worktrees ?? []).filter(tree => !tree.bare && !tree.prunable).map(tree => tree.path),
       ...tabs().filter(tab => worktreeGroupKey(tab) === group && !tab.loadError).map(tab => tab.path)];
     for (const candidate of new Set(candidates)) {
       if (repositoryKey(candidate) === repositoryKey(path)) continue;
       try {
-        const opened = await openWorktreeSnapshot(candidate, update => activePath() === path && !!repo()?.loadError && worktreeGroupKey(update) === group, update => {
+        const opened = await openWorktreeSnapshot(candidate, update => stillRecovering() && worktreeGroupKey(update) === group, update => {
           activateSnapshot(update);
           setNotice(`The previous checkout is unavailable. Opened ${update.branch} instead; no branch was changed.`);
         });
-        if (opened || activePath() !== path) return true;
-      } catch {
-        if (activePath() !== path) return true;
-      }
+        if (opened) return true;
+      } catch { /* Try the next checkout while recovery is still active. */ }
+      if (!stillRecovering()) return true;
     }
     saveTabs();
     return true;
@@ -2236,12 +2239,14 @@ function App() {
           && repositoryKey(tree.path) !== repositoryKey(path));
         if (owner) {
           try {
-            await openWorktreeSnapshot(owner.path, () => activePath() === path, update => {
-              if (update.branch !== operation.value.branch || worktreeGroupKey(update) !== worktreeGroupKey(current)) throw new Error("The branch checkout changed. Refresh and select it again.");
+            const changed = "The branch checkout changed. Refresh and select it again.";
+            const opened = await openWorktreeSnapshot(owner.path, () => activePath() === path, update => {
+              if (update.branch !== operation.value.branch || worktreeGroupKey(update) !== worktreeGroupKey(current)) throw new Error(changed);
               activateSnapshot(update);
               setBranchMenu(false); setRefMenu(null);
               setNotice(`Opened ${update.branch} in its existing worktree. No branch was changed.`);
             });
+            if (!opened && activePath() === path) throw new Error(changed);
           } catch (cause) {
             setBranchMenu(false); setRefMenu(null);
             await refresh(path);
@@ -3089,6 +3094,10 @@ function App() {
     const head = tree.head && /^0+$/.test(tree.head) ? null : tree.head;
     return !tree.prunable && tree.branch === snapshot.branch && head === snapshot.head;
   }
+  function hasStaleStatus(snapshot: Repo, tree: Worktree) {
+    // A newer merge badge confirms that the working tree was clean.
+    return Boolean(tree.mergedInto) && snapshot.status.length > 0;
+  }
   async function loadWorktreeSnapshot(path: string, stillCurrent: (snapshot: Repo) => boolean, apply: (snapshot: Repo) => void, restoring = false) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const version = ++snapshotVersion;
@@ -3130,7 +3139,7 @@ function App() {
       if (latest && latest.version > version) {
         const tree = latest.trees.find(tree => repositoryKey(tree.path) === key);
         // Never combine a newer listing with conflicting history or a stale dirty status.
-        if (!tree || !matchesCheckout(snapshot, tree) || (tree.mergedInto && snapshot.status.length)) continue;
+        if (!tree || !matchesCheckout(snapshot, tree) || hasStaleStatus(snapshot, tree)) continue;
         apply({ ...snapshot, worktrees: latest.trees });
       } else {
         apply(snapshot);
