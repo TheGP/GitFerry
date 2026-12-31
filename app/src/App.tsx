@@ -1107,7 +1107,7 @@ function App() {
     saveTabs();
   }
   let worktreeRequest = 0;
-  let switchingWorktree: { source: string | null; destination: string; group: string | null; stillCurrent: () => boolean; removed: Set<string>; verified?: Worktree[] } | undefined;
+  let switchingWorktree: { source: string | null; destination: string; group: string | null; stillCurrent: () => boolean; removed: Map<string, Worktree | undefined>; verified?: Worktree[] } | undefined;
   async function reconcileRemovedWorktrees(snapshot: Repo) {
     const pending = switchingWorktree;
     if (!pending?.removed.size || pending.destination !== repositoryKey(snapshot.path) || !pending.stillCurrent()) return;
@@ -1116,7 +1116,7 @@ function App() {
     if (pending.group !== group) return;
     const started = snapshotVersion;
     const before = latestListings.get(group);
-    const removed = new Set(pending.removed);
+    const removed = new Map(pending.removed);
     const readSource = async () => {
       if (!pending.source || !repositoryActive(snapshot)) return;
       const current = await invoke<Repo>("repo_snapshot", { path: pending.source, offset: 0 }).catch(() => null);
@@ -1126,19 +1126,33 @@ function App() {
     let sourceTrees = await readSource();
     if (!pending.stillCurrent()) return;
 
-    // An earlier request can read Git later. Recheck once if it reports a conflicting checkout.
-    const conflicts = (listing: typeof before) => sourceTrees && listing && listing !== checked && listing.trees.some(tree => {
+    // An earlier request can read Git later. Compare only the affected checkouts.
+    const conflicts = (listing: typeof before, undatedOnly = false) => sourceTrees && listing && listing !== checked && listing.trees.some(tree => {
       const path = repositoryKey(tree.path);
-      if (tree.prunable || !removed.has(path)) return false;
+      if (tree.prunable || !removed.has(path) || (undatedOnly && tree.createdAt != null)) return false;
       const matches = (item: Worktree) => repositoryKey(item.path) === path && matchesCheckout(tree, item);
       // Another sibling can repeat the same stale registration while the retry is pending.
-      return !sourceTrees?.some(matches) && !checked?.trees.some(item => matches(item) && item.createdAt === tree.createdAt);
+      const repeated = checked !== before && tree.createdAt != null && checked?.trees.some(item => matches(item) && item.createdAt === tree.createdAt);
+      return !repeated && !sourceTrees?.some(matches);
     });
-    const concurrent = latestListings.get(group);
-    if (concurrent && concurrent.version <= started && conflicts(concurrent)) {
+    // Retry once. Only an undated conflict during that retry needs a final read.
+    for (const undatedOnly of [false, true]) {
+      const concurrent = latestListings.get(group);
+      if (!sourceTrees || !concurrent || concurrent.version > started || !conflicts(concurrent, undatedOnly)) break;
       checked = concurrent;
-      sourceTrees = await readSource() ?? sourceTrees;
+      const retry = await readSource();
       if (!pending.stillCurrent()) return;
+      if (retry) sourceTrees = retry;
+      else {
+        // Keep the first verification unless the sibling proves a later registration.
+        const fallback = new Map(sourceTrees.map(tree => [repositoryKey(tree.path), tree]));
+        for (const tree of concurrent.trees) {
+          const path = repositoryKey(tree.path);
+          const previous = fallback.get(path) ?? removed.get(path);
+          if (previous && !tree.prunable && newerCheckout(tree, previous) === tree) fallback.set(path, tree);
+        }
+        sourceTrees = [...fallback.values()];
+      }
     }
 
     // Apply only after the destination passes validation against any concurrent refresh.
@@ -1169,7 +1183,7 @@ function App() {
     const destination = repositoryKey(path);
     const opened = tabs().find(tab => repositoryKey(tab.path) === destination);
     const owner = opened ?? repo();
-    const pending = { source: activePath(), destination, group: owner && worktreeGroupKey(owner), stillCurrent, removed: new Set<string>() };
+    const pending = { source: activePath(), destination, group: owner && worktreeGroupKey(owner), stillCurrent, removed: new Map<string, Worktree | undefined>() };
     function stillCurrent(): boolean {
       return request === worktreeRequest && activePath() === pending.source && (!opened || tabs().some(tab => tab.path === opened.path));
     }
@@ -3281,7 +3295,11 @@ function App() {
         if (switchingWorktree?.stillCurrent()) switchingWorktree.source = current.path;
         activateTab(current.path);
       }
-      closeTab(tab.path); closed.add(repositoryKey(tab.path));
+      const key = repositoryKey(tab.path);
+      closeTab(tab.path); closed.add(key);
+      if (switchingWorktree?.group === group && switchingWorktree.stillCurrent()) {
+        switchingWorktree.removed.set(key, tab.worktrees?.find(tree => repositoryKey(tree.path) === key));
+      }
     }
     setTabs(items => items.map(tab => {
       if (worktreeGroupKey(tab) !== group) return tab;
@@ -3289,7 +3307,6 @@ function App() {
       return worktrees === tab.worktrees ? tab : { ...tab, worktrees };
     }));
     if (closed.size) {
-      if (switchingWorktree?.group === group && switchingWorktree.stillCurrent()) for (const key of closed) switchingWorktree.removed.add(key);
       const nextRecent = recent().filter(path => !closed.has(repositoryKey(path)));
       setRecent(nextRecent); localStorage.setItem(recentKey, JSON.stringify(nextRecent));
       setWorktreeSelection(items => Object.fromEntries(Object.entries(items).filter(([, path]) => !closed.has(repositoryKey(path)))));

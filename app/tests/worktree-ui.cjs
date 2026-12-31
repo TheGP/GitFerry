@@ -985,6 +985,7 @@ async function main() {
   assert.equal(snapshots.filter(path => path === primary).length, 1);
   const other = { ...topicTree, path: "C:/trees/other", branch: "other" };
   const replacement = { ...topicTree, branch: "replacement", head: "9".repeat(40), createdAt: 600, mergedInto: null };
+  const undated = { ...topicTree, createdAt: null, mergedInto: null };
   const confirmations = {
     "confirmed-sibling": replacement,
     "older-sibling": { ...replacement, createdAt: 500, mergedInto: "origin/main" },
@@ -1005,6 +1006,12 @@ async function main() {
     { order: "confirmed-sibling", sourceRead: "old-branch" },
     { order: "stale-sibling", sourceRead: "missing" },
     { order: "stale-sibling", sourceRead: "missing", retry: "failed" },
+    { order: "confirmed-sibling", sourceRead: "missing", retry: "failed" },
+    { order: "confirmed-sibling", sourceRead: "old-branch", retry: "failed" },
+    { order: "confirmed-sibling", sourceRead: "missing", retry: "undated", siblingFirst: true },
+    { order: "stale-sibling", sourceRead: "missing", retry: "undated", siblingFirst: true },
+    { order: "confirmed-sibling", sourceRead: "missing", retry: "undated" },
+    { order: "stale-sibling", sourceRead: "missing", retry: "undated" },
     { order: "stale-sibling", sourceRead: "replacement", retry: "duplicate" },
     { order: "stale-sibling", sourceRead: "missing", retry: "changed" },
   );
@@ -1012,7 +1019,7 @@ async function main() {
     const confirmed = Boolean(confirmations[order]);
     if ((confirmed || sourceRead) && alreadyOpen) continue; // An open destination supersedes the older sibling read.
     const delayedSibling = confirmed || order === "stale-sibling";
-    const secondSibling = retry === "duplicate" || retry === "changed";
+    const secondSibling = retry === "duplicate" || retry === "changed" || retry === "undated";
     const siblings = secondSibling ? [other, extra] : delayedSibling ? [other] : [];
     const refreshFirst = order !== "destination-first";
     const lateRecreation = confirmed || order === "late-recreation";
@@ -1047,6 +1054,7 @@ async function main() {
       sibling.branch = "refreshed";
       const index = worktrees.indexOf(topicTree);
       if (confirmed) worktrees[index] = confirmations[order];
+      if (retry === "undated") worktrees[index] = undated;
       if (sibling === extra && retry === "changed") worktrees[index] = replacement;
       await refresh();
       await waitHeld();
@@ -1072,7 +1080,7 @@ async function main() {
     await page.waitForFunction(path => !JSON.parse(localStorage.getItem("gitferry.openTabs")).includes(path), {}, topic);
     const recreate = () => {
       missingPaths.delete(topic);
-      worktrees.push(replacement);
+      worktrees.push(retry === "undated" ? undated : replacement);
     };
     if (sourceRead ? sourceRead === "replacement" : recreated && !lateRecreation) recreate();
     if (order === "rediscovered") {
@@ -1091,20 +1099,24 @@ async function main() {
     }
     if (sourceRead) {
       // The sibling reports a checkout during verification. It may itself be stale.
+      // With no creation time, identical registrations can straddle a real deletion.
+      if (siblingFirst) await releaseSibling(2);
       if (sourceRead === "old-branch") worktrees.push(topicTree);
       await holdReply("repo_snapshot", primary);
       await releasePrevious();
       await waitHeld();
       if (sourceRead === "old-branch") worktrees.pop();
-      if (confirmed) recreate();
-      await releaseSibling(siblings.length);
+      const recreateDuringRetry = retry === "changed" || retry === "undated" && confirmed && !siblingFirst;
+      if (confirmed && !recreateDuringRetry) recreate();
+      if (siblingFirst) await releaseSibling(1, extra);
+      else await releaseSibling(siblings.length);
       if (retry === "failed") failNextSnapshot = primary;
-      if (secondSibling) {
+      if (secondSibling && !siblingFirst) {
         // A repeat of the same stale checkout must not invalidate the retry. A new one must.
         await holdReply("repo_snapshot", primary);
         await releasePrevious();
         await waitHeld();
-        if (retry === "changed") recreate();
+        if (recreateDuringRetry) recreate();
         await releaseSibling(1, extra);
       }
       await releaseReply();
@@ -1136,7 +1148,8 @@ async function main() {
     await page.waitForSelector(`.worktree-tab.active[title='${latest.path}']`);
     if (retry === "failed") assert.equal(failNextSnapshot, null);
     if (repeatListing) assert.equal(snapshots.filter(path => path === latest.path).length - readsBefore, 2);
-    const expected = recreated ? ["replacement"] : [];
+    const expectedTree = retry === "undated" ? undated : order === "newer-sibling" ? confirmations[order] : replacement;
+    const expected = recreated ? [expectedTree.branch] : [];
     assert.deepEqual(await page.$$eval(`.worktree-tab[title='${topic}'] .worktree-name`, names => names.map(name => name.textContent)), expected);
     const metadata = await page.evaluate(() => JSON.parse(localStorage.getItem("gitferry.worktreeMetadata")));
     if (deleting) {
@@ -1144,7 +1157,6 @@ async function main() {
       assertUncached(metadata, extra.path);
     }
     if (recreated) {
-      const expectedTree = order === "newer-sibling" ? confirmations[order] : replacement;
       assert.equal(Boolean(await page.$(`.worktree-tab[title='${topic}'] .worktree-merged`)), Boolean(expectedTree.mergedInto));
       for (const path of [primary, latest.path]) {
         const cached = metadata[repositoryKey(path)].worktrees.filter(tree => repositoryKey(tree.path) === repositoryKey(topic));
@@ -1152,7 +1164,7 @@ async function main() {
       }
       await page.locator(`.worktree-tab[title='${primary}']`).click();
       await page.waitForSelector(`.worktree-tab.active[title='${primary}']`);
-      assert.equal(await page.$eval(`.worktree-tab[title='${topic}'] .worktree-name`, name => name.textContent), "replacement");
+      assert.equal(await page.$eval(`.worktree-tab[title='${topic}'] .worktree-name`, name => name.textContent), expectedTree.branch);
       await page.locator(`.worktree-tab[title='${latest.path}']`).click();
       await page.waitForSelector(`.worktree-tab.active[title='${latest.path}']`);
     } else assertUncached(metadata, topic);
