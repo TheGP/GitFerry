@@ -1127,13 +1127,17 @@ function App() {
     if (!pending.stillCurrent()) return;
 
     // An earlier request can read Git later. Recheck once if it reports a conflicting checkout.
-    const conflicts = (listing: typeof before) => sourceTrees && listing && listing !== checked && listing.trees.some(tree =>
-      !tree.prunable && removed.has(repositoryKey(tree.path)) && !sourceTrees?.some(item =>
-        repositoryKey(item.path) === repositoryKey(tree.path) && !item.prunable && matchesCheckout(item, tree)));
+    const conflicts = (listing: typeof before) => sourceTrees && listing && listing !== checked && listing.trees.some(tree => {
+      const path = repositoryKey(tree.path);
+      if (tree.prunable || !removed.has(path)) return false;
+      const matches = (item: Worktree) => repositoryKey(item.path) === path && matchesCheckout(tree, item);
+      // Another sibling can repeat the same stale registration while the retry is pending.
+      return !sourceTrees?.some(matches) && !checked?.trees.some(item => matches(item) && item.createdAt === tree.createdAt);
+    });
     const concurrent = latestListings.get(group);
     if (concurrent && concurrent.version <= started && conflicts(concurrent)) {
       checked = concurrent;
-      sourceTrees = await readSource();
+      sourceTrees = await readSource() ?? sourceTrees;
       if (!pending.stillCurrent()) return;
     }
 
