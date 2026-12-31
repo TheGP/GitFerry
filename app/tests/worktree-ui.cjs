@@ -751,6 +751,17 @@ async function main() {
   assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), external, "A permission error must not close or replace a live worktree");
   deniedPaths.delete(external);
   await page.locator("button[title='Dismiss error']").click();
+  // The watcher delivers a change once. Reselecting the active tab must keep that read.
+  await holdReply("repo_state", external);
+  statusByPath.set(external, [{ path: "draft.txt", index: " ", worktree: "M" }]);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await waitHeld();
+  await page.locator(".worktree-tab.active").click();
+  await releaseReply();
+  await page.waitForSelector(".summary-diff-card");
+  statusByPath.delete(external);
+  await refresh();
+  await page.waitForSelector(".summary-diff-card", { hidden: true });
   // Keep an older missing-checkout status response in flight across both retries.
   await holdReply("repo_state", external);
   missingPaths.add(external);
@@ -775,7 +786,7 @@ async function main() {
   await page.waitForFunction(() => window.__stateChecks.length > 0);
   assert.equal(await page.$eval(".branch-chip", button => button.title), "external-topic", "A pre-Retry status failure must not start another recovery");
   // A newer restore wins the destination read, then a sibling observes another change.
-  for (const branch of ["moved", "cleaned"]) {
+  for (const branch of ["moved", "cleaned", "refreshed"]) {
     worktrees[0].branch = branch;
     staleBranchPath = primary;
     await holdReply("repo_snapshot", primary, true);
@@ -806,8 +817,23 @@ async function main() {
       await releasePrevious();
       await waitHeld();
       assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), external, "Do not open a stale dirty checkout while verifying it");
+      if (branch === "refreshed") {
+        // Start a newer refresh on the destination and let it finish in the background.
+        const dropFolder = async path => {
+          await page.evaluate(path => window.__events["tauri://drag-drop"]({ payload: { paths: [path], position: { x: 0, y: 0 } } }), path);
+          await page.waitForFunction(path => document.querySelector(".worktree-tab.active")?.title === path, {}, path);
+        };
+        await dropFolder(primary);
+        worktrees[0].mergedInto = "main";
+        await holdReply("repo_snapshot", primary);
+        await refresh();
+        await waitHeld();
+        await dropFolder(external);
+        await releaseReply();
+        await page.waitForFunction(() => JSON.parse(localStorage.getItem("gitferry.worktreeMetadata"))["c:/repos/app"].worktrees[0].mergedInto === "main");
+      }
       await releaseReply();
-      await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "cleaned");
+      await page.waitForFunction(name => document.querySelector(".branch-chip")?.title === name, {}, branch);
       assert.equal(await page.$(".summary-diff-card"), null);
       delete worktrees[0].mergedInto;
       await page.locator(`.worktree-tab[title='${external}']`).click();

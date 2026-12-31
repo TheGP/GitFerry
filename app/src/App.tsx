@@ -1340,29 +1340,30 @@ function App() {
     buttons[(index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length].focus();
   }
   createEffect(() => { expandedPane(); if (repo() && commitScroll) requestAnimationFrame(() => setViewportHeight(commitScroll.clientHeight)); });
+  // Status reads belong to the active watcher. Clicking the same tab keeps it alive.
+  let watchGeneration = 0;
   createEffect(() => {
     const path = activePath();
     if (!path || !repoReady() || !isTauri() || demoMode) return;
-    let stopped = false;
+    const generation = watchGeneration;
     setWatchFallback(false);
     // Catch up on changes made while another tab was active; the watcher may have handed them to that tab's loop.
     untrack(() => void refreshState());
     const loop = async () => {
-      while (!stopped) {
+      while (generation === watchGeneration) {
         try {
           const changed = await invoke<boolean>("repo_watch", { path, timeoutMs: 60_000 });
           // Refresh while visible even without focus, so edits made from another app show up; a hidden window catches up when shown.
           // The watcher reports each change once, so a replaced loop still passes its change on when its repository is active.
           if (changed && activePath() === path && document.visibilityState === "visible") void refreshState();
-          if (stopped) return;
         } catch {
-          if (!stopped) setWatchFallback(true);
+          if (generation === watchGeneration) setWatchFallback(true);
           return;
         }
       }
     };
     void loop();
-    onCleanup(() => { stopped = true; });
+    onCleanup(() => { watchGeneration++; });
   });
 
   function resetFileInfo() {
@@ -1552,8 +1553,8 @@ function App() {
   async function refreshStateOnce() {
     const path = activePath();
     if (!path || !repoReady() || !isTauri() || stateBusy) return;
-    const request = worktreeRequest;
-    const stillCurrent = () => request === worktreeRequest && activePath() === path && repoReady();
+    const generation = watchGeneration;
+    const stillCurrent = () => generation === watchGeneration && activePath() === path && repoReady();
     stateBusy = true;
     try {
       const update = await invoke<RepoState>("repo_state", { path });
