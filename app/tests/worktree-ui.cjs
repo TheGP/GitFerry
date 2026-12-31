@@ -750,6 +750,12 @@ async function main() {
   await page.waitForFunction(() => document.body.textContent.includes("Permission denied"));
   assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), external, "A permission error must not close or replace a live worktree");
   deniedPaths.delete(external);
+  // Keep an older missing-checkout status response in flight across both retries.
+  await holdReply("repo_state", external);
+  missingPaths.add(external);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await waitHeld();
+  missingPaths.delete(external);
   // Retry supersedes the previous recovery even when Retry itself fails.
   failNextSnapshot = external;
   await holdReply("repo_snapshot", primary);
@@ -761,6 +767,12 @@ async function main() {
   await releaseReply();
   assert.equal(await page.evaluate(() => localStorage.getItem("gitferry.activeTab")), external);
   deniedPaths.delete(external);
+  await page.locator(".repo-startup button").click();
+  await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "external-topic");
+  await page.evaluate(() => { window.__stateChecks = []; });
+  await releaseReply();
+  await page.waitForFunction(() => window.__stateChecks.length > 0);
+  assert.equal(await page.$eval(".branch-chip", button => button.title), "external-topic", "A pre-Retry status failure must not start another recovery");
   // A newer restore wins the destination read, then a sibling observes another change.
   for (const branch of ["moved", "cleaned"]) {
     worktrees[0].branch = branch;

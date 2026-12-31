@@ -1413,6 +1413,7 @@ function App() {
   }
   function retryRestoredRepo(path: string) {
     worktreeRequest++;
+    pendingRefresh.delete(path);
     setTabs(current => current.map(item => item.path === path
       ? { ...item, branch: "Loading…", loading: true, loadError: undefined } : item));
     void restoreRepo(path);
@@ -1486,18 +1487,21 @@ function App() {
     activateTab(update.path); selectWorking();
   }
   async function openWorktreeSnapshot(path: string, stillCurrent: (snapshot: Repo) => boolean, open: (snapshot: Repo) => void) {
-    const started = snapshotVersion;
-    if (await loadWorktreeSnapshot(path, stillCurrent, open)) return true;
-    // A background refresh can win the read without completing the requested navigation.
     const key = repositoryKey(path);
-    if ((appliedSnapshots.get(key) ?? 0) <= started) return false;
-    const tab = tabs().find(item => repositoryKey(item.path) === key);
-    if (!tab || tab.loading || tab.loadError || !stillCurrent(tab)) return false;
-    const tree = tab.worktrees?.find(item => repositoryKey(item.path) === key);
-    if (!tree || !matchesCheckout(tab, tree)) return false;
-    if (hasStaleStatus(tab, tree)) return loadWorktreeSnapshot(path, stillCurrent, open);
-    open(tab);
-    return true;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const started = snapshotVersion;
+      if (await loadWorktreeSnapshot(path, stillCurrent, open)) return true;
+      // A background refresh can win either the initial read or the clean-status recheck.
+      if ((appliedSnapshots.get(key) ?? 0) <= started) return false;
+      const tab = tabs().find(item => repositoryKey(item.path) === key);
+      if (!tab || tab.loading || tab.loadError || !stillCurrent(tab)) return false;
+      const tree = tab.worktrees?.find(item => repositoryKey(item.path) === key);
+      if (!tree || !matchesCheckout(tab, tree)) return false;
+      if (hasStaleStatus(tab, tree)) continue;
+      open(tab);
+      return true;
+    }
+    return false;
   }
   async function recoverMissingWorktree(path: string, cause: unknown): Promise<boolean> {
     if (!isMissingRepository(cause)) return false;
@@ -1548,20 +1552,23 @@ function App() {
   async function refreshStateOnce() {
     const path = activePath();
     if (!path || !repoReady() || !isTauri() || stateBusy) return;
+    const request = worktreeRequest;
+    const stillCurrent = () => request === worktreeRequest && activePath() === path && repoReady();
     stateBusy = true;
     try {
       const update = await invoke<RepoState>("repo_state", { path });
-      const current = tabs().find(item => item.path === path);
-      if (!current) return;
+      const current = repo();
+      if (!current || !stillCurrent()) return;
       const refsMoved = Boolean(update.refsHash && current.refsHash && update.refsHash !== current.refsHash);
       if (refsMoved || update.head !== current.head || update.branch !== current.branch || update.operation !== current.operation || update.rebaseEditPause !== current.rebaseEditPause || (current.status.length > 0 && !update.status.length)) {
-        if (activePath() === path) await refresh();
+        await refresh();
       } else if (JSON.stringify(update.status) !== JSON.stringify(current.status)) {
-        preserveDiffScroll(activePath() === path ? detailsScroll : undefined, () => setTabs(items => items.map(item => item.path === path ? { ...item, status: reuseEqual(item.status, update.status, entry => entry.path) } : item)));
+        preserveDiffScroll(detailsScroll, () => setTabs(items => items.map(item => item.path === path ? { ...item, status: reuseEqual(item.status, update.status, entry => entry.path) } : item)));
         refreshWorkingDiff(path);
       }
     } catch (cause) {
-      if (!await recoverMissingWorktree(path, cause) && activePath() === path) setError(String(cause), "Reading repository status");
+      if (!stillCurrent() || await recoverMissingWorktree(path, cause)) return;
+      if (stillCurrent()) setError(String(cause), "Reading repository status");
     }
     finally { stateBusy = false; }
   }
