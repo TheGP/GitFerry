@@ -1114,30 +1114,33 @@ function App() {
     // A sibling that finished first may have read the checkout before it was removed.
     const group = worktreeGroupKey(snapshot);
     if (pending.group !== group) return;
-    const latest = latestListings.get(group);
-    const removed = (tree: Worktree) => pending.removed.has(repositoryKey(tree.path));
-    const listed = latest?.trees.filter(removed) ?? [];
-    let replacements = listed;
-    let publish = false;
-    if (pending.source && repositoryActive(snapshot)) {
-      const current = await invoke<Repo>("repo_snapshot", { path: pending.source, offset: 0 }).catch(() => null);
-      if (!pending.stillCurrent()) return;
-      const verified = current && worktreeGroupKey(current) === group ? current.worktrees?.filter(removed) ?? [] : undefined;
+    const started = snapshotVersion;
+    const before = latestListings.get(group);
+    const removed = new Set(pending.removed);
+    const current = pending.source && repositoryActive(snapshot)
+      ? await invoke<Repo>("repo_snapshot", { path: pending.source, offset: 0 }).catch(() => null) : null;
+    if (!pending.stillCurrent()) return;
+
+    // Apply only after the destination passes validation against any concurrent refresh.
+    return (publish: boolean) => {
+      const latest = latestListings.get(group);
+      const listed = latest?.trees.filter(tree => pending.removed.has(repositoryKey(tree.path))) ?? [];
+      // A deletion check started before verification may finish during it. Only verify paths known at the start.
+      const verified = current && worktreeGroupKey(current) === group && (latest?.version ?? 0) <= started
+        ? current.worktrees?.filter(tree => removed.has(repositoryKey(tree.path))) ?? [] : undefined;
       pending.verified = verified;
-      const newer = latestListings.get(group);
-      if (newer !== latest) replacements = newer?.trees.filter(removed) ?? [];
-      else if (verified) {
+      let replacements = listed;
+      if (verified) {
         replacements = verified.map(tree => {
-          const sibling = listed.find(item => repositoryKey(item.path) === repositoryKey(tree.path));
+          const path = repositoryKey(tree.path);
+          const sibling = listed.find(item => repositoryKey(item.path) === path) ?? before?.trees.find(item => repositoryKey(item.path) === path);
           return sibling && !sibling.prunable && matchesCheckout(sibling, tree) ? newerCheckout(sibling, tree) : tree;
         });
-        publish = listed.length > 0 || replacements.length > 0;
+        replacements.push(...listed.filter(tree => !removed.has(repositoryKey(tree.path))));
       }
-    }
-    const merge = (trees: Worktree[] = []) => [...trees.filter(tree => !removed(tree)), ...replacements];
-    snapshot.worktrees = merge(snapshot.worktrees);
-    // Publish only after the caller accepts the destination, preserving unrelated checkout metadata.
-    if (publish && latest) return () => {
+      const merge = (trees: Worktree[] = []) => [...trees.filter(tree => !pending.removed.has(repositoryKey(tree.path))), ...replacements];
+      snapshot.worktrees = merge(snapshot.worktrees);
+      if (!publish || !verified || !latest || !(listed.length || replacements.length)) return;
       latestListings.set(group, { ...latest, trees: merge(latest.trees) });
       setTabs(items => items.map(tab => worktreeGroupKey(tab) === group ? { ...tab, worktrees: merge(tab.worktrees) } : tab));
     };
@@ -1469,11 +1472,11 @@ function App() {
     let applying = false;
     try {
       const result = await invoke<Repo>("repo_snapshot", { path: path.trim(), offset: 0 });
-      const share = switchingWorktree?.removed.size && stillCurrent() ? await reconcileRemovedWorktrees(result) : undefined;
+      const reconcile = switchingWorktree?.removed.size && stillCurrent() ? await reconcileRemovedWorktrees(result) : undefined;
       if (!stillCurrent()) return;
       applying = true; // Activating the destination changes the path checked by stillCurrent.
       batch(() => {
-        share?.();
+        reconcile?.(true);
         setTabs(current => current.some(item => repositoryKey(item.path) === repositoryKey(result.path)) ? current.map(item => repositoryKey(item.path) === repositoryKey(result.path) ? result : item) : [...current, result]);
         setActivePath(result.path); setScrollTop(0); setSearchQuery(""); setSearchInput(""); setSearchOpen(false);
         selectWorking(); setShowOpen(false);
@@ -3198,6 +3201,11 @@ function App() {
         }));
         if (!current()) return false;
       }
+      let reconcile;
+      if (switchingWorktree?.destination === key && switchingWorktree.removed.size) {
+        reconcile = await reconcileRemovedWorktrees(snapshot);
+        if (!current()) return false;
+      }
       const latest = latestListings.get(group);
       const useLatest = latest && latest.version > version;
       if (useLatest) {
@@ -3217,12 +3225,6 @@ function App() {
           snapshot.worktrees.push(newerCheckout(tree, listed));
         }
       }
-      if (switchingWorktree?.group === group && switchingWorktree.removed.size) {
-        const share = await reconcileRemovedWorktrees(snapshot);
-        if (!current()) return false;
-        if (latestListings.get(group) !== latest) continue;
-        if (useLatest) share?.();
-      }
       // A restore error or sibling update can replace a tab without changing Git's listing.
       // Recheck each replaced tab once. Only a revived checkout needs a fresh listing.
       if (!useLatest && missingTabs.length) {
@@ -3238,6 +3240,7 @@ function App() {
           pending.delete(replacement.path);
         }
       }
+      reconcile?.(Boolean(useLatest));
       apply(snapshot);
       if (!useLatest) {
         latestListings.set(group, { version, trees: snapshot.worktrees });
