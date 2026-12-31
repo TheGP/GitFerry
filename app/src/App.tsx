@@ -1107,7 +1107,7 @@ function App() {
     saveTabs();
   }
   let worktreeRequest = 0;
-  let switchingWorktree: { source: string | null; destination: string; group: string | null; stillCurrent: () => boolean; removed: Set<string>; verified?: Worktree[] } | undefined;
+  let switchingWorktree: { source: string | null; destination: string; group: string | null; stillCurrent: () => boolean; removed: Map<string, string>; verified?: Worktree[] } | undefined;
   async function reconcileRemovedWorktrees(snapshot: Repo) {
     const pending = switchingWorktree;
     if (!pending?.removed.size || pending.destination !== repositoryKey(snapshot.path) || !pending.stillCurrent()) return;
@@ -1116,7 +1116,7 @@ function App() {
     if (pending.group !== group) return;
     const started = snapshotVersion;
     const before = latestListings.get(group);
-    const removed = new Set(pending.removed);
+    const removed = new Map(pending.removed);
     const readSource = async () => {
       if (!pending.source || !repositoryActive(snapshot)) return;
       const current = await invoke<Repo>("repo_snapshot", { path: pending.source, offset: 0 }).catch(() => null);
@@ -1144,20 +1144,24 @@ function App() {
       if (!pending.stillCurrent()) return;
       if (retry) sourceTrees = retry;
       else {
-        // A sibling can still list a path now owned by another repository. Verify each path independently.
-        for (const tree of concurrent.trees) {
-          const path = repositoryKey(tree.path);
-          if (tree.prunable || !removed.has(path)) continue;
-          const current = await invoke<Repo>("repo_snapshot", { path: tree.path, offset: 0 })
-            .catch(cause => isMissingRepository(cause) ? null : undefined);
-          if (!pending.stillCurrent()) return;
-          if (current === undefined) continue;
-          // A missing directory can still have a prunable Git registration.
-          sourceTrees = sourceTrees.filter(item => repositoryKey(item.path) !== path || (!current && item.prunable));
-          if (!current || worktreeGroupKey(current) !== group) continue;
-          const own = current.worktrees?.find(item => repositoryKey(item.path) === path);
-          if (own) sourceTrees.push(own);
-        }
+        // A delayed sibling may omit a recreated checkout or list a path now owned by another repository.
+        const verified = new Map(sourceTrees.map(tree => [repositoryKey(tree.path), tree]));
+        const paths = [...removed];
+        let next = 0;
+        await Promise.all(Array.from({ length: Math.min(3, paths.length) }, async () => {
+          while (next < paths.length && pending.stillCurrent()) {
+            const [key, path] = paths[next++];
+            const current = await invoke<Repo>("repo_snapshot", { path, offset: 0 })
+              .catch(cause => isMissingRepository(cause) ? null : undefined);
+            // A missing directory can still have a prunable Git registration.
+            if (current === undefined || (!current && verified.get(key)?.prunable)) continue;
+            const own = current && worktreeGroupKey(current) === group && current.worktrees?.find(item => repositoryKey(item.path) === key);
+            if (own) verified.set(key, own);
+            else verified.delete(key);
+          }
+        }));
+        if (!pending.stillCurrent()) return;
+        sourceTrees = paths.flatMap(([key]) => verified.get(key) ?? []);
       }
     }
 
@@ -1189,7 +1193,7 @@ function App() {
     const destination = repositoryKey(path);
     const opened = tabs().find(tab => repositoryKey(tab.path) === destination);
     const owner = opened ?? repo();
-    const pending = { source: activePath(), destination, group: owner && worktreeGroupKey(owner), stillCurrent, removed: new Set<string>() };
+    const pending = { source: activePath(), destination, group: owner && worktreeGroupKey(owner), stillCurrent, removed: new Map<string, string>() };
     function stillCurrent(): boolean {
       return request === worktreeRequest && activePath() === pending.source && (!opened || tabs().some(tab => tab.path === opened.path));
     }
@@ -3291,7 +3295,7 @@ function App() {
     throw new Error("The worktree changed while loading. Refresh and try again.");
   }
   function reconcileWorktrees(current: Repo, group: string, missingTabs: Repo[]) {
-    const closed = new Set<string>();
+    const closed = new Map<string, string>();
     for (const tab of missingTabs) {
       if (!tabs().includes(tab)) continue;
       const draft = fileDraft(), editing = sideEditor();
@@ -3301,7 +3305,7 @@ function App() {
         if (switchingWorktree?.stillCurrent()) switchingWorktree.source = current.path;
         activateTab(current.path);
       }
-      closeTab(tab.path); closed.add(repositoryKey(tab.path));
+      closeTab(tab.path); closed.set(repositoryKey(tab.path), tab.path);
     }
     setTabs(items => items.map(tab => {
       if (worktreeGroupKey(tab) !== group) return tab;
@@ -3309,7 +3313,7 @@ function App() {
       return worktrees === tab.worktrees ? tab : { ...tab, worktrees };
     }));
     if (closed.size) {
-      if (switchingWorktree?.group === group && switchingWorktree.stillCurrent()) for (const key of closed) switchingWorktree.removed.add(key);
+      if (switchingWorktree?.group === group && switchingWorktree.stillCurrent()) for (const [key, path] of closed) switchingWorktree.removed.set(key, path);
       const nextRecent = recent().filter(path => !closed.has(repositoryKey(path)));
       setRecent(nextRecent); localStorage.setItem(recentKey, JSON.stringify(nextRecent));
       setWorktreeSelection(items => Object.fromEntries(Object.entries(items).filter(([, path]) => !closed.has(repositoryKey(path)))));
