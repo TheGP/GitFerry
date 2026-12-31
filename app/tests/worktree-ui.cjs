@@ -990,14 +990,20 @@ async function main() {
     "older-sibling": { ...replacement, createdAt: 500, mergedInto: "origin/main" },
     "newer-sibling": { ...replacement, createdAt: 700, mergedInto: "origin/main" },
   };
+  const releaseSibling = async depth => {
+    await releasePrevious(depth);
+    await page.waitForFunction(key => JSON.parse(localStorage.getItem("gitferry.worktreeMetadata"))[key]?.branch === "refreshed", {}, repositoryKey(other.path));
+  };
   // A refresh from main discovers that the source vanished during a worktree switch.
-  for (const alreadyOpen of [false, true]) for (const order of ["refresh-first", "destination-first", "recreated", "rediscovered", "deletion-first", "deletion-last", "late-recreation", "stale-sibling", ...Object.keys(confirmations)]) {
+  const orders = ["refresh-first", "destination-first", "recreated", "rediscovered", "deletion-first", "deletion-last", "late-recreation", "stale-sibling", ...Object.keys(confirmations)];
+  const scenarios = orders.flatMap(order => confirmations[order] || order === "stale-sibling" ? [{ order }, { order, siblingFirst: true }] : [{ order }]);
+  for (const alreadyOpen of [false, true]) for (const { order, siblingFirst } of scenarios) {
     const confirmed = Boolean(confirmations[order]);
     if (confirmed && alreadyOpen) continue; // An open destination supersedes the older sibling read.
     const delayedSibling = confirmed || order === "stale-sibling";
     const refreshFirst = order !== "destination-first";
     const lateRecreation = confirmed || order === "late-recreation";
-    const deletionLast = order === "deletion-last" || lateRecreation;
+    const deletionLast = order === "deletion-last" || lateRecreation || siblingFirst;
     const deleting = order === "deletion-first" || deletionLast || delayedSibling;
     const recreated = order !== "stale-sibling" && (deleting || order === "recreated" || order === "rediscovered");
     if (delayedSibling) worktrees.push(other);
@@ -1061,14 +1067,12 @@ async function main() {
       await refresh();
       await waitHeld();
       if (lateRecreation) recreate();
+      if (siblingFirst) await releaseSibling(2);
       if (deletionLast) {
         await releasePrevious();
         await page.waitForSelector(`.worktree-tab.active[title='${latest.path}']`);
       }
-      if (delayedSibling) {
-        await releasePrevious(confirmed ? 1 : 2);
-        await page.waitForFunction(key => JSON.parse(localStorage.getItem("gitferry.worktreeMetadata"))[key]?.branch === "refreshed", {}, repositoryKey(other.path));
-      }
+      if (delayedSibling && !siblingFirst) await releaseSibling(confirmed ? 1 : 2);
       await releaseReply();
       await page.waitForFunction(path => !JSON.parse(localStorage.getItem("gitferry.openTabs")).includes(path), {}, extra.path);
     }

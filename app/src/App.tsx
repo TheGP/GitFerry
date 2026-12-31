@@ -1111,28 +1111,33 @@ function App() {
   async function reconcileRemovedWorktrees(snapshot: Repo) {
     const pending = switchingWorktree;
     if (!pending?.removed.size || pending.destination !== repositoryKey(snapshot.path) || !pending.stillCurrent()) return;
-    // Use the verified sibling listing for paths that may have been recreated during the switch.
+    // A sibling that finished first may have read the checkout before it was removed.
     const group = worktreeGroupKey(snapshot);
     if (pending.group !== group) return;
     const latest = latestListings.get(group);
     const removed = (tree: Worktree) => pending.removed.has(repositoryKey(tree.path));
-    let replacements = latest?.trees.filter(removed) ?? [];
-    let verified = false;
-    if (pending.source && repositoryActive(snapshot) && replacements.length < pending.removed.size) {
+    const listed = latest?.trees.filter(removed) ?? [];
+    let replacements = listed;
+    let publish = false;
+    if (pending.source && repositoryActive(snapshot)) {
       const current = await invoke<Repo>("repo_snapshot", { path: pending.source, offset: 0 }).catch(() => null);
       if (!pending.stillCurrent()) return;
+      const verified = current && worktreeGroupKey(current) === group ? current.worktrees?.filter(removed) ?? [] : undefined;
+      pending.verified = verified;
       const newer = latestListings.get(group);
       if (newer !== latest) replacements = newer?.trees.filter(removed) ?? [];
-      else if (current && worktreeGroupKey(current) === group) {
-        replacements = current.worktrees?.filter(removed) ?? [];
-        pending.verified = replacements;
-        verified = true;
+      else if (verified) {
+        replacements = verified.map(tree => {
+          const sibling = listed.find(item => repositoryKey(item.path) === repositoryKey(tree.path));
+          return sibling && !sibling.prunable && matchesCheckout(sibling, tree) ? newerCheckout(sibling, tree) : tree;
+        });
+        publish = listed.length > 0 || replacements.length > 0;
       }
     }
     const merge = (trees: Worktree[] = []) => [...trees.filter(tree => !removed(tree)), ...replacements];
     snapshot.worktrees = merge(snapshot.worktrees);
     // Publish only after the caller accepts the destination, preserving unrelated checkout metadata.
-    if (verified && latest && replacements.length) return () => {
+    if (publish && latest) return () => {
       latestListings.set(group, { ...latest, trees: merge(latest.trees) });
       setTabs(items => items.map(tab => worktreeGroupKey(tab) === group ? { ...tab, worktrees: merge(tab.worktrees) } : tab));
     };
@@ -3147,6 +3152,10 @@ function App() {
     const head = (hash: string | null) => hash && /^0+$/.test(hash) ? null : hash;
     return !tree.prunable && tree.branch === snapshot.branch && head(tree.head) === head(snapshot.head);
   }
+  // Recreating a checkout at the same path, branch and HEAD can change its merge badge.
+  function newerCheckout(first: Worktree, second: Worktree) {
+    return first.createdAt != null && second.createdAt != null && first.createdAt > second.createdAt ? first : second;
+  }
   function hasStaleStatus(snapshot: Repo, tree: Worktree) {
     // A newer merge badge confirms that the working tree was clean.
     return Boolean(tree.mergedInto) && snapshot.status.length > 0;
@@ -3205,9 +3214,7 @@ function App() {
           if (tree.prunable || registered.has(path)) continue;
           const listed = latest.trees.find(item => repositoryKey(item.path) === path);
           if (!listed || !matchesCheckout(tree, listed)) continue;
-          // A recreated checkout can reuse its path, branch and HEAD but have a different merge badge.
-          const verifiedIsNewer = tree.createdAt != null && listed.createdAt != null && tree.createdAt > listed.createdAt;
-          snapshot.worktrees.push(verifiedIsNewer ? tree : listed);
+          snapshot.worktrees.push(newerCheckout(tree, listed));
         }
       }
       if (switchingWorktree?.group === group && switchingWorktree.removed.size) {
