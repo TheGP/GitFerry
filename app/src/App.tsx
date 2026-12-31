@@ -1144,7 +1144,7 @@ function App() {
       if (!pending.stillCurrent()) return;
       if (retry) sourceTrees = retry;
       else {
-        // A delayed listing can outlive a recreation. Ask the checkout itself for a fresh group listing.
+        // A sibling can still list a path now owned by another repository. Verify each path independently.
         for (const tree of concurrent.trees) {
           const path = repositoryKey(tree.path);
           if (tree.prunable || !removed.has(path)) continue;
@@ -1152,12 +1152,11 @@ function App() {
             .catch(cause => isMissingRepository(cause) ? null : undefined);
           if (!pending.stillCurrent()) return;
           if (current === undefined) continue;
-          if (!current || worktreeGroupKey(current) !== group) {
-            sourceTrees = sourceTrees.filter(item => repositoryKey(item.path) !== path);
-            continue;
-          }
-          sourceTrees = current.worktrees?.filter(item => !item.prunable && removed.has(repositoryKey(item.path))) ?? [];
-          break;
+          // A missing directory can still have a prunable Git registration.
+          sourceTrees = sourceTrees.filter(item => repositoryKey(item.path) !== path || (!current && item.prunable));
+          if (!current || worktreeGroupKey(current) !== group) continue;
+          const own = current.worktrees?.find(item => repositoryKey(item.path) === path);
+          if (own) sourceTrees.push(own);
         }
       }
     }

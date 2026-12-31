@@ -1018,7 +1018,10 @@ async function main() {
     { order: "stale-sibling", sourceRead: "replacement", retry: "duplicate" },
     { order: "stale-sibling", sourceRead: "missing", retry: "changed" },
   );
-  for (const alreadyOpen of [false, true]) for (const { order, siblingFirst, duringVerification, sourceRead, retry, failRetry } of scenarios) {
+  for (const companion of ["foreign-first", "foreign-last", "prunable", "missing-directory"]) {
+    scenarios.push({ order: "confirmed-sibling", sourceRead: "missing", failRetry: true, companion });
+  }
+  for (const alreadyOpen of [false, true]) for (const { order, siblingFirst, duringVerification, sourceRead, retry, failRetry, companion } of scenarios) {
     const confirmed = Boolean(confirmations[order]);
     if ((confirmed || sourceRead) && alreadyOpen) continue; // An open destination supersedes the older sibling read.
     const delayedSibling = confirmed || order === "stale-sibling";
@@ -1031,11 +1034,11 @@ async function main() {
     const recreated = sourceRead ? confirmed || sourceRead === "replacement" || retry === "changed"
       : order !== "stale-sibling" && (deleting || order === "recreated" || order === "rediscovered");
     worktrees.push(...siblings);
-    if (deleting) worktrees.push(extra);
+    if (deleting || companion) worktrees.push(extra);
     worktrees.push(topicTree, { ...latest });
     await refresh();
     await page.waitForSelector(`.worktree-tab[title='${topic}']`);
-    for (const path of [...siblings.map(tree => tree.path), deleting && extra.path, alreadyOpen && latest.path]) {
+    for (const path of [...siblings.map(tree => tree.path), (deleting || companion) && extra.path, alreadyOpen && latest.path]) {
       if (!path) continue;
       await page.locator(`.worktree-tab[title='${path}']`).click();
       await page.waitForSelector(`.worktree-tab.active[title='${path}']`);
@@ -1044,10 +1047,15 @@ async function main() {
     }
     if (alreadyOpen) worktrees.at(-1).branch = "changed-while-inactive";
     omitTopicFromSiblings = true;
+    if (companion) worktrees.splice(worktrees.indexOf(extra), 1);
     await holdReply("repo_snapshot", primary);
     await refresh();
     await waitHeld();
     omitTopicFromSiblings = false;
+    // Main loses both checkouts. The delayed sibling lists a replacement alongside a stale registration.
+    const stale = { ...extra, prunable: companion === "prunable" || companion === "missing-directory" };
+    if (companion === "foreign-last") worktrees.push(stale);
+    else if (companion) worktrees.splice(worktrees.indexOf(topicTree), 0, companion === "missing-directory" ? extra : stale);
     for (const sibling of siblings) {
       await page.locator(`.worktree-tab[title='${sibling.path}']`).click();
       await page.waitForSelector(`.worktree-tab.active[title='${sibling.path}']`);
@@ -1073,6 +1081,7 @@ async function main() {
     await page.locator(`.worktree-tab[title='${latest.path}']`).click();
     await waitHeld();
     worktrees.splice(worktrees.indexOf(topicTree), 1);
+    if (companion) worktrees.splice(worktrees.findIndex(tree => tree.path === extra.path), 1);
     missingPaths.add(topic);
     if (refreshFirst) await releasePrevious(siblings.length + 1);
     else {
@@ -1105,12 +1114,18 @@ async function main() {
       // With no creation time, identical registrations can straddle a real deletion.
       if (siblingFirst) await releaseSibling(2);
       if (sourceRead === "old-branch") worktrees.push(topicTree);
+      if (stale.prunable) worktrees.push(stale);
+      if (companion === "missing-directory") missingPaths.add(extra.path);
       await holdReply("repo_snapshot", primary);
       await releasePrevious();
       await waitHeld();
       if (sourceRead === "old-branch") worktrees.pop();
       const recreateDuringRetry = retry === "changed" || retry === "undated" && confirmed && !siblingFirst;
       if (confirmed && !recreateDuringRetry) recreate();
+      if (companion && !stale.prunable) {
+        worktrees.push(stale);
+        independentTrees.push(extra); // A direct read finds a different repository at this path.
+      }
       if (siblingFirst) await releaseSibling(1, extra);
       else await releaseSibling(siblings.length);
       if (secondSibling && !siblingFirst) {
@@ -1155,9 +1170,16 @@ async function main() {
     const expected = recreated ? [expectedTree.branch] : [];
     assert.deepEqual(await page.$$eval(`.worktree-tab[title='${topic}'] .worktree-name`, names => names.map(name => name.textContent)), expected);
     const metadata = await page.evaluate(() => JSON.parse(localStorage.getItem("gitferry.worktreeMetadata")));
-    if (deleting) {
+    if (stale.prunable) {
+      missingPaths.delete(extra.path);
+      assert.ok(await page.$(`.worktree-tab[title='${extra.path}'] .worktree-unavailable`));
+      for (const path of [primary, latest.path]) {
+        assert.deepEqual(metadata[repositoryKey(path)].worktrees.filter(tree => tree.path === extra.path), [stale]);
+      }
+    } else if (deleting || companion) {
       assert.equal(await page.$(`.worktree-tab[title='${extra.path}']`), null);
       assertUncached(metadata, extra.path);
+      if (companion) independentTrees.pop();
     }
     if (recreated) {
       assert.equal(Boolean(await page.$(`.worktree-tab[title='${topic}'] .worktree-merged`)), Boolean(expectedTree.mergedInto));
