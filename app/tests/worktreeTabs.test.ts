@@ -1,10 +1,41 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { availableWorktrees, missingDefaultBranch, repositoryTabs, reorderRepositoryTabs, worktreeGroupKey, worktreeLabel } from "../src/worktreeTabs.ts";
+import { availableWorktrees, missingDefaultBranch, repositoryTabs, reorderRepositoryTabs, verifyRemovedWorktrees, worktreeGroupKey, worktreeLabel } from "../src/worktreeTabs.ts";
+import { repositoryKey } from "../src/mcpNavigation.ts";
 
 const primary = { path: "C:/repos/app", name: "app", repositoryName: "app", branch: "main", commonGitDir: "C:/repos/app/.git", worktrees: [{ path: "C:/repos/app", branch: "main", head: null, bare: false, prunable: false }, { path: "C:/trees/topic", branch: "topic", head: null, bare: false, prunable: false }] };
 const topic = { ...primary, path: "C:/trees/topic", name: "topic", branch: "topic" };
 const other = { ...primary, path: "C:/other/app", commonGitDir: "C:/other/app/.git", worktrees: [] };
+
+test("a foreign checkout at the exact path supersedes an unavailable registration", async () => {
+  const stale = { ...primary.worktrees[1], prunable: true };
+  const removed = new Map([[repositoryKey(topic.path), topic.path]]);
+  const foreign = { ...other, path: topic.path, worktrees: [primary.worktrees[1]] };
+  assert.deepEqual(await verifyRemovedWorktrees(removed, [stale], worktreeGroupKey(primary), () => true, async () => foreign), []);
+});
+
+for (const cancel of [false, true]) {
+  test(cancel ? "cancelling verification skips queued paths and discards results" : "verification reads each checkout once with at most three snapshots in flight", async () => {
+    const trees = Array.from({ length: 7 }, (_, i) => ({ ...primary.worktrees[1], path: `C:/trees/Topic${i}` }));
+    const removed = new Map(trees.map(tree => [repositoryKey(tree.path), tree.path]));
+    const gate = Promise.withResolvers<void>();
+    const reads: string[] = [];
+    let current = true, active = 0, peak = 0;
+    const result = verifyRemovedWorktrees(removed, [], worktreeGroupKey(primary), () => current, async path => {
+      reads.push(path);
+      peak = Math.max(peak, ++active);
+      await gate.promise;
+      active--;
+      return { ...primary, path, worktrees: trees };
+    });
+    assert.equal(active, 3);
+    current = !cancel;
+    gate.resolve();
+    assert.deepEqual(await result, cancel ? undefined : trees);
+    assert.equal(peak, 3);
+    assert.deepEqual(reads, [...removed.values()].slice(0, cancel ? 3 : trees.length));
+  });
+}
 
 test("migrates independent linked checkout tabs into one repository while keeping same-name clones separate", () => {
   const groups = repositoryTabs([primary, other, topic], topic.path, {});

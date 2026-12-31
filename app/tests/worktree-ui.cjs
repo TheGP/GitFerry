@@ -44,6 +44,7 @@ let showBranchRefs = false;
 let showSidebarRefs = true;
 let showMaster = false;
 let failNextSnapshot = null;
+let enclosingCheckout = null;
 let staleBranchPath = null;
 
 async function main() {
@@ -94,6 +95,10 @@ async function main() {
       snapshots.push(args.path);
       if (releaseSnapshots) await releaseSnapshots.promise;
       if (failNextSnapshot === args.path) { failNextSnapshot = null; throw new Error("Cannot open repository path: The system cannot find the file specified. (os error 2)"); }
+      if (args.path === enclosingCheckout) {
+        const parent = path.posix.dirname(args.path);
+        return { ...snapshot(independent), path: parent, commonGitDir: parent + "/.git", worktrees: [{ ...independentTrees[0], path: parent }] };
+      }
       const result = snapshot(args.path);
       if (staleBranchPath === args.path) {
         staleBranchPath = null;
@@ -1018,7 +1023,7 @@ async function main() {
     { order: "stale-sibling", sourceRead: "replacement", retry: "duplicate" },
     { order: "stale-sibling", sourceRead: "missing", retry: "changed" },
   );
-  for (const companion of ["foreign-first", "foreign-last", "prunable", "missing-directory", "omitted-recreated", "omitted-deleted"]) {
+  for (const companion of ["foreign-first", "foreign-last", "prunable", "missing-directory", "enclosing", "omitted-recreated", "omitted-deleted"]) {
     scenarios.push({ order: "confirmed-sibling", sourceRead: "missing", failRetry: true, companion });
   }
   for (const alreadyOpen of [false, true]) for (const { order, siblingFirst, duringVerification, sourceRead, retry, failRetry, companion } of scenarios) {
@@ -1054,7 +1059,7 @@ async function main() {
     omitTopicFromSiblings = false;
     // Main loses both checkouts. The delayed sibling can omit the second path entirely.
     const omitted = companion?.startsWith("omitted-");
-    const stale = { ...extra, prunable: companion === "prunable" || companion === "missing-directory" };
+    const stale = { ...extra, prunable: ["prunable", "missing-directory", "enclosing"].includes(companion) };
     if (companion === "foreign-last") worktrees.push(stale);
     else if (companion && !omitted) worktrees.splice(worktrees.indexOf(topicTree), 0, companion === "missing-directory" ? extra : stale);
     for (const sibling of siblings) {
@@ -1118,6 +1123,7 @@ async function main() {
       if (companion === "omitted-deleted") worktrees.push(extra);
       if (stale.prunable) worktrees.push(stale);
       if (companion === "missing-directory") missingPaths.add(extra.path);
+      if (companion === "enclosing") enclosingCheckout = extra.path;
       await holdReply("repo_snapshot", primary);
       await releasePrevious();
       await waitHeld();
@@ -1177,6 +1183,7 @@ async function main() {
     assert.deepEqual(await page.$$eval(`.worktree-tab[title='${topic}'] .worktree-name`, names => names.map(name => name.textContent)), expected);
     const metadata = await page.evaluate(() => JSON.parse(localStorage.getItem("gitferry.worktreeMetadata")));
     if (companion) missingPaths.delete(extra.path);
+    enclosingCheckout = null;
     if (stale.prunable || companion === "omitted-recreated") {
       assert.equal(await page.$eval(`.worktree-tab[title='${extra.path}'] .worktree-name`, name => name.textContent), extra.branch);
       assert.equal(Boolean(await page.$(`.worktree-tab[title='${extra.path}'] .worktree-unavailable`)), stale.prunable);

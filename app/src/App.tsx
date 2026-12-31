@@ -21,7 +21,7 @@ import { createFileLinkQueue, filePosition, type FileLinkBatch, type ResolvedFil
 import { forgetWindowGrowth, growWindow, shrinkWindow } from "./windowGrow";
 import { highlightRows, repositoryKey, mcpConfiguration, snapshotDiffTarget, fileFromSnapshotDiff, fileRangeRows, type McpRequest, type McpConnection, type FileRange } from "./mcpNavigation";
 import "./App.css";
-import { availableWorktrees, isDefaultBranchWorktree, missingDefaultBranch, repositoryTabs, reorderRepositoryTabs, worktreeGroupKey, worktreeLabel, type Worktree } from "./worktreeTabs";
+import { availableWorktrees, isDefaultBranchWorktree, missingDefaultBranch, repositoryTabs, reorderRepositoryTabs, verifyRemovedWorktrees, worktreeGroupKey, worktreeLabel, type Worktree } from "./worktreeTabs";
 import { parseRepositoryMetadata, repositoryMetadataCache } from "./worktreeSession";
 
 type Status = { path: string; index: string; worktree: string; worktreeRevision?: string; indexRevision?: string };
@@ -1145,23 +1145,9 @@ function App() {
       if (retry) sourceTrees = retry;
       else {
         // A delayed sibling may omit a recreated checkout or list a path now owned by another repository.
-        const verified = new Map(sourceTrees.map(tree => [repositoryKey(tree.path), tree]));
-        const paths = [...removed];
-        let next = 0;
-        await Promise.all(Array.from({ length: Math.min(3, paths.length) }, async () => {
-          while (next < paths.length && pending.stillCurrent()) {
-            const [key, path] = paths[next++];
-            const current = await invoke<Repo>("repo_snapshot", { path, offset: 0 })
-              .catch(cause => isMissingRepository(cause) ? null : undefined);
-            // A missing directory can still have a prunable Git registration.
-            if (current === undefined || (!current && verified.get(key)?.prunable)) continue;
-            const own = current && worktreeGroupKey(current) === group && current.worktrees?.find(item => repositoryKey(item.path) === key);
-            if (own) verified.set(key, own);
-            else verified.delete(key);
-          }
-        }));
-        if (!pending.stillCurrent()) return;
-        sourceTrees = paths.flatMap(([key]) => verified.get(key) ?? []);
+        sourceTrees = await verifyRemovedWorktrees(removed, sourceTrees, group, pending.stillCurrent, path =>
+          invoke<Repo>("repo_snapshot", { path, offset: 0 }).catch(cause => isMissingRepository(cause) ? null : undefined));
+        if (!sourceTrees) return;
       }
     }
 

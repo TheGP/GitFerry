@@ -7,6 +7,28 @@ export function worktreeGroupKey(repo: WorktreeRepository): string {
   return repositoryKey(repo.commonGitDir || repo.path);
 }
 
+export async function verifyRemovedWorktrees(
+  removed: ReadonlyMap<string, string>, sourceTrees: Worktree[], group: string, stillCurrent: () => boolean,
+  read: (path: string) => Promise<WorktreeRepository | null | undefined>,
+) {
+  const verified = new Map(sourceTrees.map(tree => [repositoryKey(tree.path), tree]));
+  const paths = [...removed];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(3, paths.length) }, async () => {
+    while (next < paths.length && stillCurrent()) {
+      const [key, path] = paths[next++];
+      const current = await read(path);
+      if (current === undefined) continue; // Inconclusive read.
+      const own = current?.worktrees?.find(tree => repositoryKey(tree.path) === key);
+      const sameGroup = current && worktreeGroupKey(current) === group;
+      // A missing .git link can resolve to an enclosing repository. Its listing cannot disprove a stale registration.
+      if (sameGroup && own) verified.set(key, own);
+      else if (sameGroup || own || !verified.get(key)?.prunable) verified.delete(key);
+    }
+  }));
+  if (stillCurrent()) return paths.flatMap(([key]) => verified.get(key) ?? []);
+}
+
 // Keep the actual checkout paths in the application store, including its MCP repository identities.
 export function repositoryTabs<T extends WorktreeRepository>(tabs: T[], selectedPath: string | null, remembered: Record<string, string>): (T & { checkoutPath: string })[] {
   const groups = new Map<string, T[]>();
