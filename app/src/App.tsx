@@ -1107,13 +1107,15 @@ function App() {
     saveTabs();
   }
   let worktreeRequest = 0;
-  let switchingWorktree: (() => boolean) | undefined;
+  let switchingWorktree: { source: string | null; stillCurrent: () => boolean } | undefined;
   async function activateWorktree(path: string) {
     const request = ++worktreeRequest;
-    const previous = activePath();
     const opened = tabs().find(tab => repositoryKey(tab.path) === repositoryKey(path));
-    const stillCurrent = () => request === worktreeRequest && activePath() === previous && (!opened || tabs().some(tab => tab.path === opened.path));
-    if (previous !== (opened?.path ?? path)) switchingWorktree = stillCurrent;
+    const pending = { source: activePath(), stillCurrent };
+    function stillCurrent(): boolean {
+      return request === worktreeRequest && activePath() === pending.source && (!opened || tabs().some(tab => tab.path === opened.path));
+    }
+    if (pending.source !== (opened?.path ?? path)) switchingWorktree = pending;
     try {
       if (!opened) return await openRepo(path, stillCurrent);
       const listed = (repositoryActive(opened) ? selectedWorktrees() : opened.worktrees)?.find(tree => repositoryKey(tree.path) === repositoryKey(path));
@@ -1124,7 +1126,7 @@ function App() {
       }
       activateTab(opened.path);
     } finally {
-      if (switchingWorktree === stillCurrent) switchingWorktree = undefined;
+      if (switchingWorktree === pending) switchingWorktree = undefined;
     }
   }
   createEffect(() => { tabs(); requestAnimationFrame(updateTabScroll); });
@@ -1523,7 +1525,7 @@ function App() {
     }
     setTabs(items => items.map(tab => tab.path === path ? { ...tab, loading: false, loadError: `This checkout is unavailable. Select another worktree or reopen its folder.\n${String(cause)}` } : tab));
     // Keep Retry available, but let the user's pending checkout win over automatic fallback.
-    if (activePath() !== path || switchingWorktree?.()) return true;
+    if (activePath() !== path || switchingWorktree?.stillCurrent()) return true;
     const request = worktreeRequest;
     const stillRecovering = () => request === worktreeRequest && activePath() === path && Boolean(repo()?.loadError);
     const group = worktreeGroupKey(current);
@@ -3176,7 +3178,11 @@ function App() {
       if (!tabs().includes(tab)) continue;
       const draft = fileDraft(), editing = sideEditor();
       if (draft?.repo === tab.path && draft.text !== draft.original || editing?.repo === tab.path && sideEditorDirty()) continue;
-      if (activePath() === tab.path) activateTab(current.path);
+      if (activePath() === tab.path) {
+        // An automatic fallback replaces the missing source without canceling the user's destination.
+        if (switchingWorktree?.stillCurrent()) switchingWorktree.source = current.path;
+        activateTab(current.path);
+      }
       closeTab(tab.path); closed.add(repositoryKey(tab.path));
     }
     setTabs(items => items.map(tab => {

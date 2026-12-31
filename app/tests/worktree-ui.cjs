@@ -905,6 +905,38 @@ async function main() {
   await page.keyboard.down("Control"); await page.keyboard.press("r"); await page.keyboard.up("Control");
   await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "main" && !document.querySelector(".worktree-tabbar"));
   assert.ok(!JSON.parse(await page.evaluate(() => localStorage.getItem("gitferry.openTabs"))).includes(external), "An externally removed checkout cannot remain active or return after restart");
+  // A refresh from main discovers that the source vanished during a first-time open.
+  for (const refreshFirst of [true, false]) {
+    worktrees.push(topicTree, latest);
+    await refresh();
+    await page.waitForSelector(`.worktree-tab[title='${topic}']`);
+    omitTopicFromSiblings = true;
+    await holdReply("repo_snapshot", primary);
+    await refresh();
+    await waitHeld();
+    await page.locator(`.worktree-tab[title='${topic}']`).click();
+    await page.waitForFunction(path => document.querySelector(".worktree-tab.active")?.title === path, {}, topic);
+    await holdReply("repo_snapshot", latest.path);
+    await page.locator(`.worktree-tab[title='${latest.path}']`).click();
+    await waitHeld();
+    missingPaths.add(topic);
+    if (refreshFirst) await releasePrevious();
+    else {
+      await releaseReply();
+      await page.waitForFunction(path => document.querySelector(".worktree-tab.active")?.title === path, {}, latest.path);
+      await releaseReply();
+    }
+    await page.waitForFunction(path => !JSON.parse(localStorage.getItem("gitferry.openTabs")).includes(path), {}, topic);
+    if (refreshFirst) await releaseReply();
+    assert.equal(await page.$eval(".worktree-tab.active", tab => tab.title), latest.path, "Removing the source must preserve the selected destination");
+    omitTopicFromSiblings = false;
+    missingPaths.delete(topic);
+    worktrees.splice(1);
+    missingPaths.add(latest.path);
+    await refresh();
+    await page.waitForFunction(() => document.querySelector(".branch-chip")?.title === "main" && !document.querySelector(".worktree-tabbar"));
+    missingPaths.delete(latest.path);
+  }
   assert.deepEqual(checkouts, [], "Recovery must not check out a branch or retry an action in another checkout");
   for (const mode of ["inline", "side"]) {
     const draftPath = `C:/trees/draft-${mode}`, tree = { ...worktrees[0], path: draftPath, branch: `draft-${mode}` };
