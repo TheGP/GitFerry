@@ -1108,12 +1108,22 @@ function App() {
   }
   let worktreeRequest = 0;
   let switchingWorktree: { source: string | null; destination: string; stillCurrent: () => boolean; removed: Set<string> } | undefined;
-  function excludeRemovedWorktrees(snapshot: Repo) {
-    // A sibling refresh may have confirmed removals since the destination listing was captured.
+  async function reconcileRemovedWorktrees(snapshot: Repo) {
     const pending = switchingWorktree;
-    if (pending?.removed.size && pending.destination === repositoryKey(snapshot.path) && pending.stillCurrent()) {
-      snapshot.worktrees = snapshot.worktrees?.filter(tree => !pending.removed.has(repositoryKey(tree.path)));
+    if (!pending?.removed.size || pending.destination !== repositoryKey(snapshot.path) || !pending.stillCurrent()) return;
+    // Use the verified sibling listing for paths that may have been recreated during the switch.
+    const group = worktreeGroupKey(snapshot);
+    const latest = latestListings.get(group);
+    const removed = (tree: Worktree) => pending.removed.has(repositoryKey(tree.path));
+    let replacements = latest?.trees.filter(removed) ?? [];
+    if (pending.source && replacements.length < pending.removed.size) {
+      const current = await invoke<Repo>("repo_snapshot", { path: pending.source, offset: 0 }).catch(() => null);
+      if (!pending.stillCurrent()) return;
+      const newer = latestListings.get(group);
+      if (newer !== latest) replacements = newer?.trees.filter(removed) ?? [];
+      else if (current && worktreeGroupKey(current) === group) replacements = current.worktrees?.filter(removed) ?? [];
     }
+    snapshot.worktrees = [...(snapshot.worktrees ?? []).filter(tree => !removed(tree)), ...replacements];
   }
   async function activateWorktree(path: string) {
     const request = ++worktreeRequest;
@@ -1441,8 +1451,8 @@ function App() {
     let applying = false;
     try {
       const result = await invoke<Repo>("repo_snapshot", { path: path.trim(), offset: 0 });
+      if (switchingWorktree?.removed.size && stillCurrent()) await reconcileRemovedWorktrees(result);
       if (!stillCurrent()) return;
-      excludeRemovedWorktrees(result);
       applying = true; // Activating the destination changes the path checked by stillCurrent.
       batch(() => {
         setTabs(current => current.some(item => repositoryKey(item.path) === repositoryKey(result.path)) ? current.map(item => repositoryKey(item.path) === repositoryKey(result.path) ? result : item) : [...current, result]);
@@ -3166,16 +3176,22 @@ function App() {
         if (!current()) return false;
       }
       const latest = latestListings.get(group);
-      if (latest && latest.version > version) {
+      const useLatest = latest && latest.version > version;
+      if (useLatest) {
         // Request order can differ from Git read order. Recheck a listing that still contains a confirmed removal.
         if (attempt === 0 && missingTabs.some(tab => latest.trees.some(tree => repositoryKey(tree.path) === repositoryKey(tab.path)))) continue;
         const tree = latest.trees.find(tree => repositoryKey(tree.path) === key);
         // Never combine a newer listing with conflicting history or a stale dirty status.
         if (!tree || !matchesCheckout(snapshot, tree) || hasStaleStatus(snapshot, tree)) continue;
-        apply({ ...snapshot, worktrees: latest.trees });
-      } else {
-        excludeRemovedWorktrees(snapshot);
-        apply(snapshot);
+        snapshot.worktrees = latest.trees;
+      }
+      if (switchingWorktree?.removed.size) {
+        await reconcileRemovedWorktrees(snapshot);
+        if (!current()) return false;
+        if (latestListings.get(group) !== latest) continue;
+      }
+      apply(snapshot);
+      if (!useLatest) {
         latestListings.set(group, { version, trees: snapshot.worktrees });
         reconcileWorktrees(snapshot, group, missingTabs);
       }

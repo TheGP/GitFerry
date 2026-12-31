@@ -1674,7 +1674,7 @@ dependencies = [
 
 [[package]]
 name = "gitferry"
-version = "0.3.128"
+version = "0.3.129"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
