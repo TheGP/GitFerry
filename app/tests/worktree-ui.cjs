@@ -19,6 +19,7 @@ worktrees[2].branch = "Detached HEAD";
 worktrees[1].mergedInto = "origin/main";
 const independentTrees = [{ ...worktrees[0], path: independent, branch: "independent" }];
 const snapshots = [];
+const historyCommit = (hash, subject) => ({ hash, subject, author: "Test", parents: [], timestamp: 0, decorations: [] });
 const branchHistoryReads = [];
 let showBranchHistoryFixture = true;
 let topicStatus = [];
