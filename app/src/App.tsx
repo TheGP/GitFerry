@@ -30,7 +30,7 @@ type Commit = { hash: string; parents: string[]; subject: string; author: string
 type Repo = { refsHash?: string; path: string; name: string; branch: string; head: string | null; status: Status[]; refs: Ref[]; remotes: string[]; commits: Commit[]; hasMore: boolean; operation?: string | null; rebaseEditPause?: boolean; loading?: boolean; loadError?: string; commonGitDir?: string; repositoryName?: string; worktrees?: Worktree[] };
 type RepoState = { refsHash?: string; branch: string; head: string | null; status: Status[]; operation?: string | null; rebaseEditPause?: boolean };
 type SearchResult = { commits: Commit[]; hasMore: boolean };
-type BranchRange = { path: string; base: string; head: string; branch: string; checkoutId?: string };
+type BranchRange = { path: string; base: string; head: string; branch: string };
 type BranchPage = SearchResult & { range: BranchRange; loading: boolean; error?: string };
 type Details = { hash: string; subject: string; body: string; message?: string; canEditMessage?: boolean; author: string; authorEmail: string; timestamp: number; parents: string[]; files: { path: string; status: string; additions?: number | null; deletions?: number | null }[]; tree?: string; additions?: number | null; deletions?: number | null };
 type Choice = { id?: string; path: string; status: string; target: string; revision?: string; workingRevision?: string; baseRevision?: string | null; branch?: string; modified?: number; additions?: number | null; deletions?: number | null };
@@ -1225,10 +1225,10 @@ function App() {
   const branchRange = createMemo<BranchRange | undefined>(() => {
     if (!branchOnly() || searchQuery() || !canFilterBranch()) return;
     const current = repo()!, base = baseBranch()!;
-    return { path: current.path, base: base.target, head: current.head!, branch: current.branch, checkoutId: current.checkoutId };
+    return { path: current.path, base: base.target, head: current.head!, branch: current.branch };
   }, undefined, {
     equals: (previous, next) => previous?.path === next?.path && previous?.base === next?.base &&
-      previous?.head === next?.head && previous?.branch === next?.branch && previous?.checkoutId === next?.checkoutId,
+      previous?.head === next?.head && previous?.branch === next?.branch,
   });
   const currentBranchPage = () => {
     const page = branchPage();
