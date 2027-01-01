@@ -300,6 +300,33 @@ async fn repo_search(
 }
 
 #[tauri::command]
+async fn repo_branch_history(
+    app: tauri::AppHandle,
+    path: String,
+    base: String,
+    head: String,
+    offset: usize,
+) -> Result<SearchResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if path.starts_with("ssh://") {
+            let (_, remote_path) = remote::parse_uri(&path)?;
+            let request = Request::BranchHistory {
+                path: remote_path.to_string(), base, head, offset, limit: 100,
+            };
+            match app.state::<remote::RemoteManager>().call(&path, &agent_resources(&app), request)? {
+                Response::Search(result) => Ok(result),
+                Response::Error(error) => Err(error),
+                _ => Err("Unexpected remote response".to_string()),
+            }
+        } else {
+            gitferry_agent::branch_history(&path, &base, &head, offset, 100)
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn repo_commit(
     app: tauri::AppHandle,
     path: String,
@@ -751,6 +778,7 @@ pub fn run() {
             repo_watch,
             repo_rebase_plan,
             repo_search,
+            repo_branch_history,
             repo_commit,
             repo_compare,
             load_settings,

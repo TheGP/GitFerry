@@ -1833,6 +1833,7 @@ async function bridge(command, args) {
     repo_rebase_plan: ["rebase_plan", { path: args.path, onto: args.onto }],
     repo_search: [args.codeSearch ? "find_changes" : "search", { path: args.path, query: args.query, offset: args.offset, limit: 100 }],
     repo_commit: ["commit_details", { path: args.path, hash: args.hash }],
+    repo_branch_history: ["branch_history", { path: args.path, base: args.base, head: args.head, offset: args.offset, limit: 100 }],
     repo_compare: ["compare", { path: args.path, base: args.base, head: args.head }],
     repo_file_history: ["file_history", { path: args.path, file: args.file, revision: args.revision, offset: args.offset, limit: 100 }],
     repo_blame: ["blame", { path: args.path, file: args.file, revision: args.revision, start_line: args.startLine, limit: 300 }],

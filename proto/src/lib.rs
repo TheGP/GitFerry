@@ -440,6 +440,13 @@ pub enum Request {
         offset: usize,
         limit: usize,
     },
+    BranchHistory {
+        path: String,
+        base: String,
+        head: String,
+        offset: usize,
+        limit: usize,
+    },
     CommitDetails {
         path: String,
         hash: String,

@@ -56,6 +56,8 @@ pub fn handle(request: Request) -> Response {
             offset,
             limit,
         } => search(&path, &format!("code:{query}"), offset, limit).map(Response::Search),
+        Request::BranchHistory { path, base, head, offset, limit } =>
+            branch_history(&path, &base, &head, offset, limit).map(Response::Search),
         Request::CommitDetails { path, hash } => {
             commit_details(&path, &hash).map(Response::CommitDetails)
         }
@@ -813,7 +815,12 @@ fn log(
     filter: Option<(&str, &str)>,
 ) -> Result<(Vec<CommitSummary>, bool), String> {
     let limit = limit.clamp(1, 200);
-    let (stash_commit, hidden_helpers) = stash_history_helpers(repo)?;
+    let (stash_commit, hidden_helpers) = if matches!(filter, Some(("range", _))) {
+        // A branch comparison includes every commit in its range.
+        (None, HashSet::new())
+    } else {
+        stash_history_helpers(repo)?
+    };
     let needs_filtering = !hidden_helpers.is_empty();
     // Only re-read earlier commits when hidden stash helpers shift page offsets.
     let requested_end = offset
@@ -830,6 +837,7 @@ fn log(
     let skip_arg = format!("--skip={offset}");
     let mut args = match filter {
         Some(("hash", hash)) => vec!["log", hash],
+        Some(("range", _)) => vec!["log"],
         _ => vec!["log", "HEAD", "--all"],
     };
     if !needs_filtering {
@@ -845,6 +853,7 @@ fn log(
     if let Some((kind, term)) = filter {
         match kind {
             "hash" => {},
+            "range" => args.extend([term, "--"]),
             "author" => args.extend(["--author", term]),
             "code" => args.extend(["-S", term]),
             "path" => {
@@ -1359,6 +1368,22 @@ fn git_state(root: &Path) -> Result<RepoState, String> {
         rebase_edit_pause,
         refs_hash,
     })
+}
+
+pub fn branch_history(
+    path: &str,
+    base: &str,
+    head: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<SearchResult, String> {
+    if !valid_hash(base) || !valid_hash(head) {
+        return Err("Invalid commit ID".to_string());
+    }
+    let root = repo_root(path)?;
+    let range = format!("{base}..{head}");
+    let (commits, has_more) = log(&root, offset, limit.min(200), Some(("range", &range)))?;
+    Ok(SearchResult { commits, has_more })
 }
 
 pub fn search(

@@ -19,7 +19,7 @@ GitFerry is a desktop Git client inspired by Sublime Merge, built for local repo
 
 ## A clear view of your branch
 
-A feature branch gets an automatic comparison with `master` or `main`, pinned above the commit history. One click shows its commits and combined changes since the common ancestor. When available, the automatic comparison prefers `origin/master` or `origin/main` over the local branch.
+A feature branch gets an automatic comparison with `master` or `main`, pinned above the commit history. Select the comparison to see the commit count and combined changes since the common ancestor. Select **Branch only** in the Commits pane to list each commit on the checked-out branch that is absent from the base. When available, the automatic comparison prefers `origin/master` or `origin/main` over the local branch.
 
 The comparison follows both branches as they move. You can also **pull master/main from its context menu without leaving your current branch**; it fast-forwards from the configured upstream.
 

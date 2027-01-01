@@ -30,6 +30,8 @@ type Commit = { hash: string; parents: string[]; subject: string; author: string
 type Repo = { refsHash?: string; path: string; name: string; branch: string; head: string | null; status: Status[]; refs: Ref[]; remotes: string[]; commits: Commit[]; hasMore: boolean; operation?: string | null; rebaseEditPause?: boolean; loading?: boolean; loadError?: string; commonGitDir?: string; repositoryName?: string; worktrees?: Worktree[] };
 type RepoState = { refsHash?: string; branch: string; head: string | null; status: Status[]; operation?: string | null; rebaseEditPause?: boolean };
 type SearchResult = { commits: Commit[]; hasMore: boolean };
+type BranchRange = { path: string; base: string; head: string; branch: string; checkoutId?: string };
+type BranchPage = SearchResult & { range: BranchRange; loading: boolean; error?: string };
 type Details = { hash: string; subject: string; body: string; message?: string; canEditMessage?: boolean; author: string; authorEmail: string; timestamp: number; parents: string[]; files: { path: string; status: string; additions?: number | null; deletions?: number | null }[]; tree?: string; additions?: number | null; deletions?: number | null };
 type Choice = { id?: string; path: string; status: string; target: string; revision?: string; workingRevision?: string; baseRevision?: string | null; branch?: string; modified?: number; additions?: number | null; deletions?: number | null };
 type Diff = { text: string; truncated: boolean; indexRevision?: string };
@@ -956,6 +958,9 @@ function App() {
   const [searchQuery, setSearchQuery] = createSignal("");
   const [searchResult, setSearchResult] = createSignal<SearchResult>({ commits: [], hasMore: false });
   const [searchBusy, setSearchBusy] = createSignal(false);
+  const [branchOnly, setBranchOnly] = createSignal(false);
+  const [branchPage, setBranchPage] = createSignal<BranchPage>();
+  createEffect(on(activePath, () => setBranchOnly(false), { defer: true }));
   let searchGeneration = 0;
   createEffect(on(activePath, () => { searchGeneration++; setSearchBusy(false); }, { defer: true }));
   const [paletteOpen, setPaletteOpen] = createSignal(false);
@@ -1212,12 +1217,37 @@ function App() {
   createEffect(on(error, () => setErrorDetails(false), { defer: true }));
   const stashes = createMemo(() => repo()?.refs.filter(item => item.kind === "stash") ?? []);
   const conflicts = createMemo(() => repo()?.status.filter(item => item.index === "U" || item.worktree === "U" || ["AA", "DD"].includes(item.index + item.worktree)) ?? []);
+  const baseBranch = createMemo(() => findBaseBranch(repo()?.refs ?? []));
+  const canFilterBranch = () => {
+    const current = repo(), base = baseBranch();
+    return !demoMode && !!current?.head && !!base && base.name !== current.branch && current.branch !== "Detached HEAD";
+  };
+  const branchRange = createMemo<BranchRange | undefined>(() => {
+    if (!branchOnly() || searchQuery() || !canFilterBranch()) return;
+    const current = repo()!, base = baseBranch()!;
+    return { path: current.path, base: base.target, head: current.head!, branch: current.branch, checkoutId: current.checkoutId };
+  }, undefined, {
+    equals: (previous, next) => previous?.path === next?.path && previous?.base === next?.base &&
+      previous?.head === next?.head && previous?.branch === next?.branch && previous?.checkoutId === next?.checkoutId,
+  });
+  const currentBranchPage = () => {
+    const page = branchPage();
+    return page?.range === branchRange() ? page : undefined;
+  };
+  createEffect(() => {
+    const range = branchRange();
+    if (range) void readBranchPage(range);
+    else setBranchPage(undefined);
+  });
   const displayedCommits = createMemo(() => {
+    if (branchRange()) return currentBranchPage()?.commits ?? [];
     const commits = searchQuery() ? searchResult().commits : repo()?.commits ?? [];
     const revealed = revealedCommit();
     return revealed?.repo === activePath() && selected() === revealed.commit.hash && !commits.some(item => item.hash === revealed.commit.hash) ? [revealed.commit, ...commits] : commits;
   });
-  const hasMore = createMemo(() => searchQuery() ? searchResult().hasMore : repo()?.hasMore ?? false);
+  const hasMore = createMemo(() => branchRange() ? currentBranchPage()?.hasMore ?? false :
+    searchQuery() ? searchResult().hasMore : repo()?.hasMore ?? false);
+  const commitListBusy = () => busy() || searchBusy() || !!currentBranchPage()?.loading;
   // A keyed store keeps each file's object stable across refreshes; a changed revision or status
   // updates that one card in place instead of remounting it.
   const [workingStore, setWorkingStore] = createStore<Choice[]>([]);
@@ -1654,9 +1684,35 @@ function App() {
     }
     finally { stateBusy = false; }
   }
+  async function readBranchPage(range: BranchRange, previous?: BranchPage) {
+    const commits = previous?.commits ?? [];
+    const pending = { range, commits, hasMore: previous?.hasMore ?? false, loading: true };
+    setBranchPage(pending);
+    try {
+      const result = await invoke<SearchResult>("repo_branch_history", {
+        path: range.path, base: range.base, head: range.head, offset: commits.length,
+      });
+      if (branchRange() === range && branchPage() === pending)
+        setBranchPage({ range, commits: commits.concat(result.commits), hasMore: result.hasMore, loading: false });
+    } catch (cause) {
+      if (branchRange() === range && branchPage() === pending)
+        setBranchPage({ ...pending, loading: false, error: describeError(String(cause)).summary });
+    }
+  }
+  function toggleBranchOnly() {
+    closeSearch();
+    setBranchOnly(value => !value);
+    if (commitScroll) commitScroll.scrollTop = 0;
+    setScrollTop(0);
+  }
   async function loadMore() {
     const current = repo();
-    if (!current || busy() || searchBusy() || !hasMore()) return;
+    if (!current || commitListBusy() || !hasMore()) return;
+    const range = branchRange();
+    if (range) {
+      await readBranchPage(range, currentBranchPage());
+      return;
+    }
     if (searchQuery()) {
       const query = searchQuery(), generation = searchGeneration;
       const matches = () => activePath() === current.path && searchQuery() === query && searchGeneration === generation;
@@ -1723,7 +1779,6 @@ function App() {
     }
     return null;
   }
-  const baseBranch = createMemo(() => findBaseBranch(repo()?.refs ?? []));
   async function compareWithBase(ref: Ref) {
     const path = activePath(), base = baseBranch();
     if (!path || !base) return;
@@ -1921,6 +1976,7 @@ function App() {
   async function jumpToCommit(hash: string, loadHistory = true) {
     const path = activePath();
     if (searchQuery()) await performSearch("");
+    if (branchRange() && !displayedCommits().some(item => item.hash === hash)) setBranchOnly(false);
     let index = displayedCommits().findIndex(item => item.hash === hash);
     for (let page = 0; loadHistory && index < 0 && hasMore() && page < 20 && activePath() === path; page++) {
       while (busy()) await new Promise(resolve => setTimeout(resolve, 50));
@@ -3696,7 +3752,13 @@ function App() {
             <Show when={refExpansion()[`${kind}:`] !== false}><RefTree nodes={groupRefs(repo()?.refs.filter(item => item.kind === kind) ?? [], kind === "branch" || kind === "remote")} kind={kind} depth={0} overrides={refExpansion()} onToggle={setRefOpen} onSelect={hash => void jumpToCommit(hash, kind !== "stash")} onMenu={openRefMenu} onCheckout={checkoutRef} colorFor={ref => kind === "branch" || kind === "remote" ? branchColor(branchKey(ref.name, repo()?.remotes ?? [])) : undefined} /></Show>
           </section>}</For></div><div class="locations-footer"><span class="connection-dot" /> {repo()?.path.startsWith("ssh://") ? "SSH REPOSITORY" : "LOCAL REPOSITORY"}</div>
         </aside><div class="splitter locations-splitter" onPointerDown={event => startResize("locations", event)} /></Show>
-        <section class="commits-pane" style={{ width: `${commitsWidth()}px` }} onPointerDown={() => { navigationArea = "commits"; }}><div class="pane-heading">{searchQuery() ? "SEARCH RESULTS" : "COMMITS"} <span class="heading-count">{displayedCommits().length}{hasMore() ? "+" : ""}</span></div>
+        <section class="commits-pane" style={{ width: `${commitsWidth()}px` }} onPointerDown={() => { navigationArea = "commits"; }}><div class="pane-heading">
+          <span>{searchQuery() ? "SEARCH RESULTS" : "COMMITS"}</span>
+          <div class="commit-heading-actions">
+            <Show when={canFilterBranch() && !searchQuery()}><button type="button" class="branch-history-toggle" aria-pressed={Boolean(branchRange())} title={`Commits on ${repo()?.branch} that aren't in ${baseBranch()?.name}`} onClick={toggleBranchOnly}>Branch only</button></Show>
+            <span class="heading-count">{displayedCommits().length}{hasMore() ? "+" : ""}</span>
+          </div>
+        </div>
           <div class="commit-scroll" ref={commitScroll} tabIndex={0} aria-label="Commit history" onScroll={event => {
             const element = event.currentTarget;
             setScrollTop(element.scrollTop);
@@ -3708,15 +3770,19 @@ function App() {
             </div>}</Show>
             <Show when={!searchQuery()}><button class={`working-row ${selected() === "working" ? "selected" : ""}`} onClick={selectWorking}><span class="working-node">●</span><span class="commit-main"><strong title={workingSummary()}>{workingSummary() || "Working Directory"}</strong><small>{workingSummary() ? "Commit Changes" : "No changes"}</small></span></button></Show>
             <div class="virtual-commits" style={{ height: `${displayedCommits().length * rowHeight()}px` }}>
-              <For each={visibleCommits()}>{(item, position) => <button style={{ top: `${(visibleStart() + position()) * rowHeight()}px`, height: `${rowHeight()}px` }} class={`commit-row ${searchQuery() ? "search-result" : ""} ${selected() === item.hash ? "selected" : ""} ${repo()?.head === item.hash ? "checked-out" : ""}`} onClick={() => void selectCommit(item.hash)}>
-                <Show when={!searchQuery()}><GraphRow step={graph()[visibleStart() + position()]} theme={theme()} height={rowHeight()} head={repo()?.head === item.hash} /></Show>
+              <For each={visibleCommits()}>{(item, position) => <button style={{ top: `${(visibleStart() + position()) * rowHeight()}px`, height: `${rowHeight()}px` }} class={`commit-row ${searchQuery() || branchRange() ? "search-result" : ""} ${selected() === item.hash ? "selected" : ""} ${repo()?.head === item.hash ? "checked-out" : ""}`} onClick={() => void selectCommit(item.hash)}>
+                <Show when={!searchQuery() && !branchRange()}><GraphRow step={graph()[visibleStart() + position()]} theme={theme()} height={rowHeight()} head={repo()?.head === item.hash} /></Show>
                 <span class="commit-main"><span class="commit-subject">{item.subject}</span><span class="commit-meta"><span class="commit-author">{item.author}</span>
                   <Show when={item.decorations.length}><span class="decorations"><For each={item.decorations}>{label => <span class={`decoration ${label.startsWith("HEAD") ? "head" : ""} ${decorationColor(label) ? "branch" : ""}`} style={{ "--branch-color": decorationColor(label) }}>{label.replace(/^HEAD -> /, "")}</span>}</For></span></Show><span class="commit-date">{formatCommitDate(item.timestamp)}</span></span>
                 </span>
               </button>}</For>
             </div>
-            <Show when={hasMore()}><button class="load-more" disabled={busy() || searchBusy()} onClick={() => void loadMore()}>{busy() || searchBusy() ? "Loading…" : "Load more commits"}</button></Show>
-            <Show when={!displayedCommits().length}><div class="empty-note">{searchBusy() ? "Searching…" : searchQuery() ? "No matching commits" : "No commits yet"}</div></Show>
+            <Show when={hasMore()}><button class="load-more" disabled={commitListBusy()} onClick={() => void loadMore()}>{commitListBusy() ? "Loading…" : "Load more commits"}</button></Show>
+            <Show when={currentBranchPage()?.error}>{message => <div class="empty-note" role="status">{message()}</div>}</Show>
+            <Show when={!displayedCommits().length && !currentBranchPage()?.error}><div class="empty-note">
+              {searchBusy() ? "Searching…" : searchQuery() ? "No matching commits" :
+                branchRange() ? (currentBranchPage()?.loading ?? true) ? "Loading branch commits…" : `No commits ahead of ${baseBranch()?.name}` : "No commits yet"}
+            </div></Show>
           </div>
         </section><div class="splitter commits-splitter" onPointerDown={event => startResize(bottomLayout() ? "history" : "commits", event)} />
         <section class={`details-pane ${wrapDiffLines() ? "wrap-diff-lines" : ""}`} onContextMenu={openFileMenu} onPointerDown={() => { navigationArea = "files"; }}><div class="details-tabs"><button class={`details-tab ${!choice() ? "active" : ""}`} onClick={() => returnToSummary()}>SUMMARY</button><Show when={choice() ?? parkedFile()}>{file => <div class={`details-tab file-tab ${choice() ? "active" : ""}`} title={file().path}><button class="details-tab-label" onClick={() => { if (!choice()) void selectFile(file()); }}>{file().path.split("/").pop()?.split("\\").pop()}</button><button class="details-tab-close" title="Close file" aria-label={`Close ${file().path}`} onClick={() => returnToSummary(true)}><Icon name="close" /></button></div>}</Show><PaneExpandButton pane="Changes" expanded={expandedPane() === "changes"} onToggle={() => toggleExpandedPane("changes")} /></div><Show when={!choice() || fileView() === "diff"}><div class="diff-controls"><label class="diff-wrap-toggle" title="Wrap long diff lines; turn off to scroll horizontally"><input type="checkbox" aria-label="Wrap diff lines" checked={wrapDiffLines()} onChange={event => setWrapDiffLines(event.currentTarget.checked)} />Wrap lines</label></div></Show>

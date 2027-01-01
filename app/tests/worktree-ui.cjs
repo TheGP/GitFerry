@@ -19,6 +19,8 @@ worktrees[2].branch = "Detached HEAD";
 worktrees[1].mergedInto = "origin/main";
 const independentTrees = [{ ...worktrees[0], path: independent, branch: "independent" }];
 const snapshots = [];
+const branchHistoryReads = [];
+let showBranchHistoryFixture = true;
 let topicStatus = [];
 let omitTopicFromSiblings = false;
 let topicDiffGate = null;
@@ -111,7 +113,19 @@ async function main() {
       ];
       if (showBranchRefs) result.refs = [{ name: worktrees[0].branch, kind: "branch", target: worktrees[0].head, isHead: result.branch === worktrees[0].branch }];
       if (showMaster) result.refs.push({ name: "master", kind: "branch", target: result.head, isHead: result.branch === "master" });
+      if (args.path === topic && showBranchHistoryFixture) {
+        result.refs = result.refs.map(ref => ref.name === "origin/main" ? { ...ref, target: "2".repeat(40) } : ref);
+        result.commits = [historyCommit("a".repeat(40), "Combined history")];
+      }
       return result;
+    }
+    if (command === "repo_branch_history") {
+      branchHistoryReads.push(args);
+      if (args.offset === 0) return {
+        commits: Array.from({ length: 24 }, (_, index) => historyCommit(index.toString(16).padStart(40, "0"), `Branch commit ${index + 1}`)),
+        hasMore: true,
+      };
+      return { commits: [historyCommit("b".repeat(40), "Oldest branch commit")], hasMore: false };
     }
     if (command === "repo_state") {
       if (![...independentTrees, ...worktrees].some(tree => tree.path === args.path)) throw new Error("fatal: not a git repository");
@@ -214,6 +228,30 @@ async function main() {
   assert.equal(await page.$eval(".worktree-tab.active", button => button.title), topic);
   assert.deepEqual(await page.$$eval(".repo-tab .tab-name", spans => spans.map(span => span.textContent)), ["app", "app"]);
   assert.deepEqual(await page.$$eval(".worktree-tab", buttons => buttons.map(button => button.textContent.trim())), ["main", "unopened (detached)", "topic"], "Branches use branch labels; detached checkouts use their folder name");
+  const branchFilter = ".branch-history-toggle";
+  await page.waitForFunction(() => document.querySelector(".commit-row")?.textContent.includes("Combined history"));
+  await page.locator(branchFilter).click();
+  await page.waitForFunction(() => document.querySelector(".commits-pane .heading-count")?.textContent === "24+");
+  assert.equal(await page.$eval(branchFilter, button => button.getAttribute("aria-pressed")), "true");
+  assert.match(await page.$eval(".commit-row", row => row.textContent), /Branch commit 1/);
+  assert.deepEqual(branchHistoryReads[0], { path: topic, base: "2".repeat(40), head: "1".repeat(40), offset: 0 });
+  await page.evaluate(() => {
+    const pane = document.querySelector(".commit-scroll");
+    pane.scrollTop = pane.scrollHeight;
+  });
+  await page.waitForFunction(() => document.querySelector(".commits-pane .heading-count")?.textContent === "25");
+  assert.equal(branchHistoryReads.at(-1).offset, 24);
+  await page.locator(branchFilter).click();
+  await page.waitForFunction(() => document.querySelector(".commit-row")?.textContent.includes("Combined history"));
+  await holdReply("repo_branch_history", topic);
+  await page.locator(branchFilter).click();
+  await waitHeld();
+  await page.locator(branchFilter).click();
+  await releaseReply();
+  assert.match(await page.$eval(".commit-row", row => row.textContent), /Combined history/);
+  showBranchHistoryFixture = false;
+  await refresh();
+
   // Sidebar disclosure clicks must hide descendants, preserve explicit choices even for
   // HEAD folders, and share those choices across repositories and application restarts.
   const branchSection = '.ref-section[data-kind="branch"]';

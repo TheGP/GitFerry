@@ -131,6 +131,9 @@ button { cursor: pointer; }
 .details-pane { flex: 1; min-width: 0; background: #2a3139; }
 .pane-heading { height: 38px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; background: #20262d; border-bottom: 1px solid #141a20; color: #aab6c1; font-size: 13px; letter-spacing: 1.3px; font-weight: 750; }
 .heading-count { color: #657480; letter-spacing: 0; }
+.commit-heading-actions { display: flex; align-items: center; gap: 8px; }
+.branch-history-toggle { padding: 3px 7px; border: 1px solid var(--theme-border); border-radius: 4px; background: transparent; color: var(--theme-text); font-size: 12px; white-space: nowrap; }
+.branch-history-toggle:hover, .branch-history-toggle[aria-pressed="true"] { background: var(--theme-selected); border-color: var(--theme-accent); }
 .ref-section { padding-top: 10px; }
 .section-heading { display: flex; align-items: center; padding: 0 10px 0 0; color: #8e9ca8; font-size: 13px; letter-spacing: 0.7px; font-weight: 800; }
 .ref-section-toggle { display: flex; align-items: center; flex: 1; min-width: 0; padding: 5px 4px 5px 14px; border: 0; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-align: left; }

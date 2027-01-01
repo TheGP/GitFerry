@@ -718,6 +718,51 @@ fn stash_helper_filter_keeps_snapshot_and_search_pages_contiguous() {
 }
 
 #[test]
+fn branch_history_pages_only_commits_absent_from_the_base() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let path = dir.to_str().unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.name", "Test"]);
+    git(dir, &["config", "user.email", "test@example.com"]);
+    let commit = |subject: &str| {
+        git(dir, &["commit", "--allow-empty", "-qm", subject]);
+        git(dir, &["rev-parse", "HEAD"])
+    };
+    let common = commit("Common");
+    git(dir, &["branch", "topic"]);
+    commit("Main only");
+    let base = git(dir, &["rev-parse", "main"]);
+    git(dir, &["checkout", "-q", "topic"]);
+    let first = commit("Topic first");
+    let second = commit("Topic second");
+    git(dir, &["checkout", "-qb", "unrelated", &common]);
+    commit("Unrelated");
+
+    let read = |offset| {
+        match gitferry_agent::handle(Request::BranchHistory {
+            path: path.into(),
+            base: base.clone(),
+            head: second.clone(),
+            offset,
+            limit: 1,
+        }) {
+            Response::Search(page) => page,
+            response => panic!("unexpected branch history response: {response:?}"),
+        }
+    };
+    let newer = read(0);
+    assert_eq!(newer.commits[0].hash, second);
+    assert!(newer.has_more);
+    let older = read(1);
+    assert_eq!(older.commits[0].hash, first);
+    assert!(!older.has_more);
+    assert!(read(2).commits.is_empty());
+    assert!(gitferry_agent::branch_history(path, &base, &base, 0, 100).unwrap().commits.is_empty());
+    assert!(gitferry_agent::branch_history(path, "--all", &second, 0, 100).is_err());
+}
+
+#[test]
 fn pages_without_stash_are_contiguous_in_history_and_search() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
