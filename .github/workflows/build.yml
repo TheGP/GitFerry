@@ -15,7 +15,7 @@ on:
       desktop_target:
         description: Desktop platforms to build
         type: choice
-        options: [all, windows]
+        options: [all, windows, macos-intel]
         default: all
 
 permissions:
@@ -136,7 +136,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.desktop_target == 'windows' && '["windows-latest"]' || '["windows-latest","macos-15","ubuntu-24.04"]') }}
+        os: ${{ fromJSON(inputs.desktop_target == 'macos-intel' && '["macos-15-intel"]' || inputs.desktop_target == 'windows' && '["windows-latest"]' || '["windows-latest","macos-15","ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -205,7 +205,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15]
+        os: ${{ fromJSON(inputs.desktop_target == 'macos-intel' && '["macos-15-intel"]' || inputs.desktop_target == 'windows' && '["windows-latest"]' || '["windows-latest","macos-15"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
